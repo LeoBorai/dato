@@ -2,7 +2,7 @@
 
 use serde_json::Value as Json;
 
-use super::{Cancel, ImportError};
+use super::{Cancel, ImportError, Progress};
 use crate::client::Client;
 use crate::server::Server;
 
@@ -383,7 +383,10 @@ fn insert_rows(
     data: &Data,
     table: &str,
     cancel: &Cancel,
+    progress: &mut dyn Progress,
 ) -> Result<(), ImportError> {
+    let total = data.rows.len();
+    progress.advance(0, total, "rows");
     let server = client.server();
     let columns: Vec<String> = data
         .columns
@@ -411,6 +414,7 @@ fn insert_rows(
         if pending == BATCH_ROWS || sql.len() >= BATCH_BYTES || i + 1 == data.rows.len() {
             cancel.check()?;
             client.execute(&sql)?;
+            progress.advance(i + 1, total, "rows");
             sql.clone_from(&head);
             pending = 0;
         }
@@ -424,6 +428,7 @@ pub(super) fn insert(
     data: &Data,
     table: &str,
     cancel: &Cancel,
+    progress: &mut dyn Progress,
 ) -> Result<String, ImportError> {
     if table.is_empty() {
         return Err(ImportError::Invalid("the table needs a name".into()));
@@ -458,7 +463,7 @@ pub(super) fn insert(
                 columns.join(", ")
             ))?;
         }
-        let inserted = insert_rows(client, data, table, cancel);
+        let inserted = insert_rows(client, data, table, cancel, progress);
         let done = inserted.and_then(|()| {
             client.execute("COMMIT")?;
             Ok(())

@@ -54,6 +54,21 @@ pub enum ImportError {
     Client(#[from] ClientError),
 }
 
+/// Tells the user how far an import is. The default methods show nothing.
+pub trait Progress {
+    /// The file is being read; how long that takes is not known.
+    fn reading(&mut self) {}
+    /// `done` of `total` `unit`s (rows or statements) have been sent.
+    fn advance(&mut self, _done: usize, _total: usize, _unit: &str) {}
+    /// Removes whatever is shown, before anything else is printed.
+    fn clear(&mut self) {}
+}
+
+/// Shows no progress: for scripts and exports.
+pub struct Silent;
+
+impl Progress for Silent {}
+
 /// Reads a UTF-8 file, without its byte order mark.
 pub fn read(path: &Path) -> Result<String, ImportError> {
     let mut text = std::fs::read_to_string(path).map_err(|source| ImportError::Read {
@@ -127,6 +142,7 @@ pub fn load(
     data: &Data,
     table: &str,
     cancel: &Cancel,
+    progress: &mut dyn Progress,
 ) -> Result<String, ImportError> {
-    data::insert(client, data, table, cancel)
+    data::insert(client, data, table, cancel, progress)
 }

@@ -10,7 +10,7 @@ use super::interrupt;
 use crate::client::{self as db, Client, ClientError, ConnectOptions, ResultSet, StatementResult};
 pub use crate::client::{Relation, RelationKind};
 use crate::dialect::{Dialect, Qualifier};
-use crate::import::{self, Cancel, Dump, FileFormat, ImportError};
+use crate::import::{self, Cancel, Dump, FileFormat, ImportError, Progress};
 use crate::paging::{self, ResultPage};
 use crate::render::{Format, render_to_string_with};
 use crate::safeguard::{self, Prompter, Safeguard};
@@ -152,6 +152,8 @@ pub struct Session {
     safeguard: Option<Safeguard>,
     /// Asks the user on behalf of the safeguard.
     prompter: Box<dyn Prompter>,
+    /// Shows how far an `\\import` is.
+    progress: Box<dyn Progress>,
     /// Rows per page; `0` means no limit. Applied in the interactive shell
     /// only, so scripts and exports always get every row.
     row_limit: u64,
@@ -196,6 +198,7 @@ impl Session {
             last_options: None,
             safeguard: None,
             prompter: Box::new(safeguard::Deny),
+            progress: Box::new(import::Silent),
             row_limit: 0,
             settings_file: None,
         }
@@ -260,6 +263,10 @@ impl Session {
 
     pub fn set_prompter(&mut self, prompter: Box<dyn Prompter>) {
         self.prompter = prompter;
+    }
+
+    pub fn set_progress(&mut self, progress: Box<dyn Progress>) {
+        self.progress = progress;
     }
 
     /// What the prompt's first line shows.
@@ -436,7 +443,9 @@ impl Session {
 
     /// Imports the file at `path`; `table` names the table of a data file.
     pub fn import(&mut self, path: &Path, table: Option<&str>) -> Vec<Output> {
-        match self.try_import(path, table) {
+        let result = self.try_import(path, table);
+        self.progress.clear();
+        match result {
             Ok(done) => vec![Output::Text(format!("{done}\n"))],
             Err(e) => vec![Output::Error(e.to_string())],
         }
@@ -459,10 +468,13 @@ impl Session {
             .server()
             .ok_or(ImportError::Invalid(NotConnected.to_string()))?;
         // The whole file is read before anything is sent.
+        self.progress.reading();
         let (dump, data) = match format {
             FileFormat::Sql => (Some(Dump::parse(server, &import::read(path)?)?), None),
             _ => (None, Some(import::read_table(format, path)?)),
         };
+        // The safeguard may ask a question.
+        self.progress.clear();
         if let Some(dump) = &dump
             && !self.allowed(&dump.statements(server))
         {
@@ -476,10 +488,10 @@ impl Session {
         let result = {
             let _armed = interrupt::arm(cancel.clone());
             match (&dump, &data) {
-                (Some(dump), _) => dump.run(client, &cancel),
+                (Some(dump), _) => dump.run(client, &cancel, self.progress.as_mut()),
                 (None, Some(data)) => {
                     let table = table.map_or_else(|| import::table_name(path), String::from);
-                    import::load(client, data, &table, &cancel)
+                    import::load(client, data, &table, &cancel, self.progress.as_mut())
                 }
                 (None, None) => Err(ImportError::Invalid("nothing to import".into())),
             }
@@ -890,6 +902,54 @@ mod tests {
         assert!(import(&mut s, d, "x.txt", "", "").contains("unsupported"));
         assert!(texts(&s.handle("\\import @/no/such.csv")).contains("cannot read"));
         assert!(texts(&s.handle("\\import")).contains("usage"));
+    }
+
+    struct Recorder(Arc<RwLock<Vec<String>>>);
+
+    impl Progress for Recorder {
+        fn advance(&mut self, done: usize, total: usize, unit: &str) {
+            self.0
+                .write()
+                .unwrap()
+                .push(format!("{done}/{total} {unit}"));
+        }
+        fn clear(&mut self) {
+            self.0.write().unwrap().push("clear".into());
+        }
+    }
+
+    #[test]
+    fn import_reports_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(false);
+        let seen = Arc::default();
+        s.set_progress(Box::new(Recorder(Arc::clone(&seen))));
+        let take = || std::mem::take(&mut *seen.write().unwrap());
+
+        let csv = format!("a\n{}", "1\n".repeat(1200));
+        import(&mut s, dir.path(), "n.csv", &csv, "");
+        assert_eq!(
+            take(),
+            [
+                "clear",
+                "0/1200 rows",
+                "500/1200 rows",
+                "1000/1200 rows",
+                "1200/1200 rows",
+                "clear"
+            ]
+        );
+        import(&mut s, dir.path(), "d.sql", "select 1; select 2;", "");
+        assert_eq!(
+            take(),
+            [
+                "clear",
+                "0/2 statements",
+                "1/2 statements",
+                "2/2 statements",
+                "clear"
+            ]
+        );
     }
 
     #[test]

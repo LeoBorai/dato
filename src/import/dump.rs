@@ -1,6 +1,6 @@
 //! SQL dumps: splitting them into statements and running those in order.
 
-use super::{Cancel, ImportError};
+use super::{Cancel, ImportError, Progress};
 use crate::client::Client;
 use crate::dialect::Dialect;
 use crate::server::Server;
@@ -85,9 +85,15 @@ impl Dump {
 
     /// Runs the statements in order, stopping at the first error. The dump
     /// manages its own transactions, so earlier statements stay applied.
-    pub fn run(&self, client: &mut dyn Client, cancel: &Cancel) -> Result<String, ImportError> {
+    pub fn run(
+        &self,
+        client: &mut dyn Client,
+        cancel: &Cancel,
+        progress: &mut dyn Progress,
+    ) -> Result<String, ImportError> {
         let statements = self.statements(client.server());
         let total = statements.len();
+        progress.advance(0, total, "statements");
         for (i, stmt) in statements.iter().enumerate() {
             let result = cancel
                 .check()
@@ -98,6 +104,7 @@ impl Dump {
                     i + 1
                 )));
             }
+            progress.advance(i + 1, total, "statements");
         }
         let s = if total == 1 { "" } else { "s" };
         Ok(format!("Ran {total} statement{s}."))

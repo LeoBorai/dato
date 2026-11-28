@@ -146,6 +146,7 @@ Type `\import @` and pick a file from the suggestions; the extension selects the
   applied. `COPY ... FROM stdin` (use `pg_dump --inserts`) and MySQL `DELIMITER` are not
   supported. Session settings made by the dump stay in effect until `\reconnect`.
 
+The interactive shell shows a progress bar (rows, or statements for a dump).
 Text files must be UTF-8. Every file is read into memory. Do not import while a transaction is open:
 MySQL and PostgreSQL would commit it.
 
