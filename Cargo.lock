@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "dato"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "assert_cmd",
  "clap",
