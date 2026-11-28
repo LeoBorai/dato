@@ -3,6 +3,7 @@
 //! `analyze` decides what kinds of names fit the cursor; this module collects
 //! them from the schema, matches them against the typed fragment and ranks them.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -10,11 +11,13 @@ use reedline::{Completer, CompletionResult, Span, Suggestion};
 
 use super::context::{Context, Expect, Reference, analyze_with};
 use crate::dialect::{Dialect, Qualifier};
+use crate::import::FileFormat;
 use crate::render::Format;
 #[cfg(test)]
 use crate::server::Server;
 use crate::special::symbolic_names;
 use crate::tui::session::{Relation, RelationKind, SchemaCache};
+use crate::ui::atoms::path_input;
 
 /// Most items offered at once.
 const MAX_CANDIDATES: usize = 100;
@@ -29,6 +32,8 @@ pub enum Kind {
     Command,
     Database,
     Format,
+    File,
+    Folder,
 }
 
 impl Kind {
@@ -43,6 +48,8 @@ impl Kind {
             Kind::Command => "command",
             Kind::Database => "database",
             Kind::Format => "format",
+            Kind::File => "file",
+            Kind::Folder => "folder",
         }
     }
 }
@@ -118,6 +125,41 @@ fn rank<'a>(
     });
     hits.dedup_by(|a, b| a.1 == b.1);
     hits.into_iter().map(|(_, c)| c).collect()
+}
+
+/// Folders and importable files matching `fragment`, an `@path` that may be
+/// quoted. Values replace the whole fragment.
+fn files(fragment: &str) -> Vec<Candidate> {
+    let query = fragment.strip_prefix('@').unwrap_or(fragment);
+    let (quoted, query) = match query.strip_prefix('"') {
+        Some(rest) => (true, rest),
+        None => (false, query),
+    };
+    let dir = &query[..query.rfind('/').map_or(0, |i| i + 1)];
+    path_input::list(query)
+        .into_iter()
+        .filter(|e| e.dir || FileFormat::of(Path::new(&e.name)).is_some())
+        .map(|e| {
+            let slash = if e.dir { "/" } else { "" };
+            let path = format!("{dir}{}{slash}", e.name);
+            let value = if quoted || path.contains([' ', '\'', '"', '\\']) {
+                let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+                // A folder stays open so the path can go on.
+                let close = if e.dir { "" } else { "\"" };
+                format!("@\"{escaped}{close}")
+            } else {
+                format!("@{path}")
+            };
+            Candidate {
+                value,
+                kind: if e.dir { Kind::Folder } else { Kind::File },
+                detail: if e.dir { "folder" } else { "file" }.to_string(),
+                matched: Vec::new(),
+            }
+        })
+        // Completing a path to itself adds nothing.
+        .filter(|c| c.value != fragment)
+        .collect()
 }
 
 /// The relation a reference names: in its schema when it gives one, else on the
@@ -255,6 +297,7 @@ pub fn candidates(cache: &SchemaCache, line: &str, pos: usize) -> (usize, Vec<Ca
                 out.extend(hits);
             }
             Expect::Keywords => {}
+            Expect::Files => out.extend(files(&ctx.prefix)),
             Expect::Formats => out.extend(rank(
                 &prefix,
                 Format::NAMES
@@ -297,6 +340,10 @@ impl Completer for SqlCompleter {
         if self.after_space.load(Ordering::Relaxed) {
             found.retain(|c| c.kind == Kind::Format);
         }
+        // `@`, `/` and `-` open the menu for file paths only.
+        if line[..pos].ends_with(['@', '/', '-']) {
+            found.retain(|c| matches!(c.kind, Kind::File | Kind::Folder));
+        }
         // Names are padded so the types line up in a column.
         let width = found.iter().map(|c| c.value.chars().count()).max();
         let width = width.unwrap_or(0);
@@ -318,6 +365,38 @@ impl Completer for SqlCompleter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_completes_files_after_at() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        for f in ["a.csv", "b c.json", "notes.txt"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        let base = format!("{}/", dir.path().display());
+        let values = |line: String| {
+            let (start, found) = candidates(&SchemaCache::default(), &line, line.len());
+            if !found.is_empty() {
+                assert_eq!(start, "\\import ".len());
+            }
+            found.into_iter().map(|c| c.value).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            values(format!("\\import @{base}")),
+            [
+                format!("@{base}sub/"),
+                format!("@{base}a.csv"),
+                format!("@\"{base}b c.json\""),
+            ]
+        );
+        assert_eq!(
+            values(format!("\\import @\"{base}b ")),
+            [format!("@\"{base}b c.json\"")]
+        );
+        assert!(values(format!("\\import @{base}a.csv")).is_empty());
+        assert!(values(format!("\\import @{base}a.csv ")).is_empty());
+        assert!(values("\\import ".to_string()).is_empty());
+    }
     use crate::client::ColumnInfo;
 
     fn rel(name: &str, kind: RelationKind, cols: &[(&str, &str)]) -> Relation {

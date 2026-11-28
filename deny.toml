@@ -20,6 +20,13 @@ allow = [
     "ISC",
     "BSD-3-Clause",
 ]
+# Allowed for these crates only, both pulled in by parquet.
+exceptions = [
+    # Hashing behind ahash's compile-time random keys.
+    { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+    # The bundled zstd C library, for zstd-compressed Parquet files.
+    { crate = "zstd-sys", allow = ["BSD-2-Clause"] },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -44,6 +51,9 @@ skip = [
     { crate = "sha2@0.10.9" },
     { crate = "wasi@0.11.1+wasi-snapshot-preview1" },
     { crate = "windows-sys@0.52.0" },
+    # Older copy pulled in by mysql_common next to the one parquet uses; drop
+    # once they line up.
+    { crate = "num-bigint@0.4.8" },
 ]
 
 [sources]

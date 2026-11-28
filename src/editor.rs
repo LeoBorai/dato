@@ -49,11 +49,12 @@ pub fn build(schema: Arc<RwLock<SchemaCache>>, dialect: Arc<RwLock<Server>>) -> 
 
     // Open the menu as the user types instead of waiting for Tab. The menu
     // refreshes itself while open; punctuation closes it, and `.` reopens it
-    // for `alias.` completion. A space reopens it for `\\T` formats only.
+    // for `alias.` completion. A space reopens it for `\\T` formats only, and
+    // `@`, `/` and `-` for `\\import` file paths only.
     for c in ('a'..='z')
         .chain('A'..='Z')
         .chain('0'..='9')
-        .chain(['_', '$', '.', '\\', ' '])
+        .chain(['_', '$', '.', '\\', ' ', '@', '/', '-'])
     {
         let modifiers = if c.is_ascii_uppercase() {
             KeyModifiers::SHIFT

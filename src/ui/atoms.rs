@@ -1,7 +1,7 @@
 //! Atoms: the smallest interactive widgets.
 
 mod password_input;
-mod path_input;
+pub(crate) mod path_input;
 mod select_list;
 mod text_input;
 mod viewport;

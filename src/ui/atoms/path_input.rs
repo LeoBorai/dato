@@ -13,9 +13,9 @@ use crate::ui::{Line, Step, Widget};
 const VISIBLE: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
-    name: String,
-    dir: bool,
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) dir: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -46,7 +46,7 @@ fn split_query(query: &str) -> (&str, &str) {
 
 /// Folders first, then files, each sorted by name. Hidden entries only show
 /// once the name typed so far starts with a dot.
-fn list(query: &str) -> Vec<Entry> {
+pub(crate) fn list(query: &str) -> Vec<Entry> {
     let (dir, prefix) = split_query(query);
     let Ok(read) = std::fs::read_dir(expand(dir)) else {
         return Vec::new();

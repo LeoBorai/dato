@@ -201,6 +201,8 @@ fn scan(src: &str, rules: &LexRules) -> Scan {
             unterminated = true;
         }
         match tok.kind {
+            // MySQL (the dialect with `#` comments) runs `/*! ... */`.
+            TokenKind::BlockComment if rules.hash_comments && tok.text(src).starts_with("/*!") => {}
             TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment => continue,
             TokenKind::Punct if tok.text(src) == ";" => {
                 if in_trigger && !(body_started && end_seen) {

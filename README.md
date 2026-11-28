@@ -115,6 +115,7 @@ A successful connect replaces the current connection; a failed one keeps it.
 | `.databases`, `\l` | List databases (SQLite: attached; MySQL: schemas; PostgreSQL: databases) |
 | `\d [table]`, `describe` | Describe a table's columns |
 | `\structure` | Show every table and view with columns, nullability, checks, defaults and foreign keys |
+| `\import @file [table]` | Import a CSV, JSON, Parquet or SQL dump file |
 | `\T [format]` | Show or set the output format |
 | `\settings [row_limit [value]]` | Show or change a setting |
 | `\connect [server [args]]` | Connect to a database; without arguments, choose interactively |
@@ -123,6 +124,31 @@ A successful connect replaces the current connection; a failed one keeps it.
 | `<sql>\G` | Run a query in vertical format |
 | `help`, `\?` | List commands |
 | `quit`, `exit`, `\q` | Leave the shell |
+
+### Importing files
+
+Type `\import @` and pick a file from the suggestions; the extension selects the format.
+
+```
+\import @data/users.csv            # into table users
+\import @orders.json sales         # into table sales
+\import @backup.sql                # run an SQL dump
+\import @"my files/users.csv"      # quote paths with spaces
+```
+
+- **CSV**: the first line names the columns. An empty field is `NULL`; `""` is an empty string.
+- **JSON**: an array of objects. Keys become columns; nested values are stored as JSON text.
+- **Parquet**: column types follow the file's schema; nested values are stored as JSON text.
+  Legacy `INT96` timestamps keep milliseconds only. PostgreSQL and MySQL round nanoseconds.
+- CSV, JSON and Parquet create the table when it is missing (`BIGINT`, `DOUBLE PRECISION`, `BOOLEAN` or
+  `TEXT` columns, plus date, time, decimal and binary types for Parquet) and append to it otherwise. Either every row is imported or none.
+- **SQL dump**: statements run in order and stop at the first error; those already run stay
+  applied. `COPY ... FROM stdin` (use `pg_dump --inserts`) and MySQL `DELIMITER` are not
+  supported. Session settings made by the dump stay in effect until `\reconnect`.
+
+The interactive shell shows a progress bar (rows, or statements for a dump).
+Text files must be UTF-8. Every file is read into memory. Do not import while a transaction is open:
+MySQL and PostgreSQL would commit it.
 
 ## Output formats
 

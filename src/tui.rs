@@ -1,6 +1,7 @@
 //! The interactive shell (litecli-style REPL).
 
 pub mod interrupt;
+mod progress;
 mod safeguard;
 pub mod session;
 pub mod welcome;
@@ -399,6 +400,7 @@ fn connect(
 pub fn run(mut session: Session) -> i32 {
     interrupt::install();
     session.set_prompter(Box::new(safeguard::Modals));
+    session.set_progress(Box::new(progress::Bar::default()));
     let mut line_editor = editor::build(session.schema(), session.dialect());
     match paths::ensure_app_dir() {
         Ok(_) => {

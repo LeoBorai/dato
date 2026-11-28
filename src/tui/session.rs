@@ -2,7 +2,7 @@
 //! Shared by the interactive shell and by batch mode. A session may be
 //! disconnected; `connect` opens or replaces its connection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use super::interrupt;
 use crate::client::{self as db, Client, ClientError, ConnectOptions, ResultSet, StatementResult};
 pub use crate::client::{Relation, RelationKind};
 use crate::dialect::{Dialect, Qualifier};
+use crate::import::{self, Cancel, Dump, FileFormat, ImportError, Progress};
 use crate::paging::{self, ResultPage};
 use crate::render::{Format, render_to_string_with};
 use crate::safeguard::{self, Prompter, Safeguard};
@@ -151,6 +152,8 @@ pub struct Session {
     safeguard: Option<Safeguard>,
     /// Asks the user on behalf of the safeguard.
     prompter: Box<dyn Prompter>,
+    /// Shows how far an `\\import` is.
+    progress: Box<dyn Progress>,
     /// Rows per page; `0` means no limit. Applied in the interactive shell
     /// only, so scripts and exports always get every row.
     row_limit: u64,
@@ -195,6 +198,7 @@ impl Session {
             last_options: None,
             safeguard: None,
             prompter: Box::new(safeguard::Deny),
+            progress: Box::new(import::Silent),
             row_limit: 0,
             settings_file: None,
         }
@@ -259,6 +263,10 @@ impl Session {
 
     pub fn set_prompter(&mut self, prompter: Box<dyn Prompter>) {
         self.prompter = prompter;
+    }
+
+    pub fn set_progress(&mut self, progress: Box<dyn Progress>) {
+        self.progress = progress;
     }
 
     /// What the prompt's first line shows.
@@ -423,6 +431,77 @@ impl Session {
         *self.schema.write().unwrap() = cache;
     }
 
+    /// Whether the safeguard lets `statements` be sent.
+    fn allowed(&mut self, statements: &[&str]) -> bool {
+        let rules = self.current_dialect().lex_rules();
+        let Some(level) = self.safeguard else {
+            return true;
+        };
+        !statements.iter().any(|s| safeguard::is_guarded(s, &rules))
+            || safeguard::allows(level, self.last_options.as_ref(), self.prompter.as_mut())
+    }
+
+    /// Imports the file at `path`; `table` names the table of a data file.
+    pub fn import(&mut self, path: &Path, table: Option<&str>) -> Vec<Output> {
+        let result = self.try_import(path, table);
+        self.progress.clear();
+        match result {
+            Ok(done) => vec![Output::Text(format!("{done}\n"))],
+            Err(e) => vec![Output::Error(e.to_string())],
+        }
+    }
+
+    fn try_import(&mut self, path: &Path, table: Option<&str>) -> Result<String, ImportError> {
+        let Some(format) = FileFormat::of(path) else {
+            return Err(ImportError::Invalid(format!(
+                "unsupported file: {} (supported: .{})",
+                path.display(),
+                import::EXTENSIONS.join(", .")
+            )));
+        };
+        if format == FileFormat::Sql && table.is_some() {
+            return Err(ImportError::Invalid(
+                "an SQL dump names its own tables".into(),
+            ));
+        }
+        let server = self
+            .server()
+            .ok_or(ImportError::Invalid(NotConnected.to_string()))?;
+        // The whole file is read before anything is sent.
+        self.progress.reading();
+        let (dump, data) = match format {
+            FileFormat::Sql => (Some(Dump::parse(server, &import::read(path)?)?), None),
+            _ => (None, Some(import::read_table(format, path)?)),
+        };
+        // The safeguard may ask a question.
+        self.progress.clear();
+        if let Some(dump) = &dump
+            && !self.allowed(&dump.statements(server))
+        {
+            return Err(ImportError::Invalid("import aborted by safeguard".into()));
+        }
+        let Some(client) = self.client.as_deref_mut() else {
+            return Err(ImportError::Invalid(NotConnected.to_string()));
+        };
+        let cancel = Cancel::new(client.interrupt_handle());
+        let started = Instant::now();
+        let result = {
+            let _armed = interrupt::arm(cancel.clone());
+            match (&dump, &data) {
+                (Some(dump), _) => dump.run(client, &cancel, self.progress.as_mut()),
+                (None, Some(data)) => {
+                    let table = table.map_or_else(|| import::table_name(path), String::from);
+                    import::load(client, data, &table, &cancel, self.progress.as_mut())
+                }
+                (None, None) => Err(ImportError::Invalid("nothing to import".into())),
+            }
+        };
+        self.last_elapsed = Some(started.elapsed());
+        // Even a failed dump may have changed the schema.
+        self.refresh_schema();
+        result
+    }
+
     /// Runs one complete input and returns what to print, in order.
     pub fn handle(&mut self, input: &str) -> Vec<Output> {
         let trimmed = input.trim();
@@ -439,12 +518,7 @@ impl Session {
         let (body, vertical) = sql::split_vertical(input);
         let statements = sql::split_statements_with(body, &dialect.lex_rules());
         // Checked before running anything, so an abort leaves no partial work.
-        if let Some(level) = self.safeguard
-            && statements
-                .iter()
-                .any(|s| safeguard::is_guarded(s, &dialect.lex_rules()))
-            && !safeguard::allows(level, self.last_options.as_ref(), self.prompter.as_mut())
-        {
+        if !self.allowed(&statements) {
             return vec![Output::Error("query aborted by safeguard".into())];
         }
         let mut outputs = Vec::new();
@@ -695,6 +769,198 @@ mod tests {
         s.connect(&ConnectOptions::sqlite(dir.path().join("a.db").to_str()))
             .unwrap();
         assert_eq!(s.safeguard, None);
+    }
+
+    fn import(s: &mut Session, dir: &Path, name: &str, content: &str, table: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        texts(&s.handle(&format!("\\import @{} {table}", path.display())))
+    }
+
+    #[test]
+    fn imports_csv_json_and_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut s = session(false);
+        s.format = Format::Tsv;
+
+        let csv = "id,code,note\n1,007,\"a;b 'c' \\d\"\n2,8,\n";
+        let out = import(&mut s, d, "my-users.csv", csv, "");
+        assert_eq!(out, "Imported 2 rows into new table my_users.\n");
+        assert!(s.schema().read().unwrap().find("my_users").is_some());
+        assert_eq!(
+            texts(&s.handle("select id + 1 as i, code, note from my_users;")),
+            "i\tcode\tnote\n2\t007\ta;b 'c' \\d\n3\t8\t\n"
+        );
+
+        // Appends to an existing table, whatever the case of its name.
+        let out = import(
+            &mut s,
+            d,
+            "more.json",
+            r#"[{"id":3,"code":"x"}]"#,
+            "MY_USERS",
+        );
+        assert_eq!(out, "Imported 1 row into table my_users.\n");
+
+        let dump = "BEGIN;\ncreate table d(a);\ninsert into d values (';');\nCOMMIT;\n";
+        assert_eq!(
+            import(&mut s, d, "dump.sql", dump, ""),
+            "Ran 4 statements.\n"
+        );
+        assert!(s.schema().read().unwrap().find("d").is_some());
+    }
+
+    /// One required column per entry of `schema`, written by `write`.
+    fn parquet_file(path: &Path) {
+        use parquet::data_type::{ByteArray, ByteArrayType, Int32Type, Int64Type};
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+
+        let schema = "message m { \
+            required int64 id; \
+            optional binary name (UTF8); \
+            required binary raw; \
+            required int32 day (DATE); \
+            required int64 at (TIMESTAMP(NANOS,false)); \
+            required int64 price (DECIMAL(10,2)); }";
+        let mut writer = SerializedFileWriter::new(
+            std::fs::File::create(path).unwrap(),
+            Arc::new(parse_message_type(schema).unwrap()),
+            Default::default(),
+        )
+        .unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut index = 0;
+        while let Some(mut column) = group.next_column().unwrap() {
+            let bytes = |v: &[&str]| v.iter().map(|s| ByteArray::from(*s)).collect::<Vec<_>>();
+            match index {
+                0 => column.typed::<Int64Type>().write_batch(&[1, 2], None, None),
+                1 => column.typed::<ByteArrayType>().write_batch(
+                    &bytes(&["it's"]),
+                    Some(&[1, 0]),
+                    None,
+                ),
+                2 => column
+                    .typed::<ByteArrayType>()
+                    .write_batch(&bytes(&["A", "B"]), None, None),
+                3 => column.typed::<Int32Type>().write_batch(&[0, 1], None, None),
+                4 => column
+                    .typed::<Int64Type>()
+                    .write_batch(&[1, 2_000_000_000], None, None),
+                _ => column
+                    .typed::<Int64Type>()
+                    .write_batch(&[1250, -5], None, None),
+            }
+            .unwrap();
+            column.close().unwrap();
+            index += 1;
+        }
+        group.close().unwrap();
+        writer.close().unwrap();
+    }
+
+    #[test]
+    fn imports_parquet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.parquet");
+        parquet_file(&path);
+        let mut s = session(false);
+        s.format = Format::Tsv;
+        let out = texts(&s.handle(&format!("\\import @{}", path.display())));
+        assert_eq!(out, "Imported 2 rows into new table items.\n");
+        assert_eq!(
+            texts(&s.handle("select id, name, hex(raw) as raw, day, at, price from items;")),
+            "id\tname\traw\tday\tat\tprice\n\
+             1\tit's\t41\t1970-01-01\t1970-01-01 00:00:00.000000001\t12.5\n\
+             2\t\t42\t1970-01-02\t1970-01-01 00:00:02.000000000\t-0.05\n"
+        );
+
+        std::fs::write(&path, "not parquet").unwrap();
+        let out = texts(&s.handle(&format!("\\import @{}", path.display())));
+        assert!(out.contains("cannot read Parquet file"), "{out}");
+    }
+
+    #[test]
+    fn failed_import_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut s = session(false);
+        s.format = Format::Tsv;
+        s.handle("create table t(a integer unique);");
+        let out = import(&mut s, d, "t.csv", "a\n1\n1\n", "");
+        assert!(out.contains("UNIQUE"), "{out}");
+        assert_eq!(texts(&s.handle("select count(*) as n from t;")), "n\n0\n");
+        // The table made for a failed import is gone too.
+        s.handle("begin;");
+        assert!(import(&mut s, d, "n.csv", "a\n1\n", "").contains("transaction"));
+        s.handle("rollback;");
+        assert!(s.schema().read().unwrap().find("n").is_none());
+
+        let out = import(&mut s, d, "bad.sql", "select 1; select * from nope;", "");
+        assert!(out.contains("statement 2 of 2"), "{out}");
+        assert!(import(&mut s, d, "x.txt", "", "").contains("unsupported"));
+        assert!(texts(&s.handle("\\import @/no/such.csv")).contains("cannot read"));
+        assert!(texts(&s.handle("\\import")).contains("usage"));
+    }
+
+    struct Recorder(Arc<RwLock<Vec<String>>>);
+
+    impl Progress for Recorder {
+        fn advance(&mut self, done: usize, total: usize, unit: &str) {
+            self.0
+                .write()
+                .unwrap()
+                .push(format!("{done}/{total} {unit}"));
+        }
+        fn clear(&mut self) {
+            self.0.write().unwrap().push("clear".into());
+        }
+    }
+
+    #[test]
+    fn import_reports_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(false);
+        let seen = Arc::default();
+        s.set_progress(Box::new(Recorder(Arc::clone(&seen))));
+        let take = || std::mem::take(&mut *seen.write().unwrap());
+
+        let csv = format!("a\n{}", "1\n".repeat(1200));
+        import(&mut s, dir.path(), "n.csv", &csv, "");
+        assert_eq!(
+            take(),
+            [
+                "clear",
+                "0/1200 rows",
+                "500/1200 rows",
+                "1000/1200 rows",
+                "1200/1200 rows",
+                "clear"
+            ]
+        );
+        import(&mut s, dir.path(), "d.sql", "select 1; select 2;", "");
+        assert_eq!(
+            take(),
+            [
+                "clear",
+                "0/2 statements",
+                "1/2 statements",
+                "2/2 statements",
+                "clear"
+            ]
+        );
+    }
+
+    #[test]
+    fn safeguard_covers_sql_dumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(false);
+        s.set_safeguard(Some(Safeguard::Confirm));
+        let sql = "create table t(a); delete from t;";
+        let out = import(&mut s, dir.path(), "d.sql", sql, "");
+        assert!(out.contains("safeguard"), "{out}");
+        assert!(s.schema().read().unwrap().find("t").is_none());
     }
 
     fn numbers(status: bool, row_limit: u64) -> Session {
