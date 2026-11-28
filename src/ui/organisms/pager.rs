@@ -1,10 +1,10 @@
 //! Shows output wider (or taller) than the terminal in a scrollable viewport
 //! with a status line, instead of letting the terminal wrap it.
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nu_ansi_term::{Color, Style};
 
-use crate::ui::atoms::Viewport;
+use crate::ui::atoms::{Viewport, clip};
 use crate::ui::{Line, Step, Widget};
 
 /// Whether `text` has a line wider than `columns` terminal cells.
@@ -27,11 +27,32 @@ fn is_boxed_table(text: &str) -> bool {
         && lines.nth(1).is_some_and(|l| l.starts_with('╞'))
 }
 
-pub struct Pager {
-    view: Viewport,
+/// Which neighboring page of rows was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageTurn {
+    Previous,
+    Next,
 }
 
-impl Pager {
+pub struct Pager<'a> {
+    view: Viewport,
+    columns: usize,
+    rows: usize,
+    paging: Option<Paging<'a>>,
+}
+
+/// Reads another page: its text and summary, `None` when there is none.
+type Turn<'a> = Box<dyn FnMut(PageTurn) -> Result<Option<(String, String)>, String> + 'a>;
+
+struct Paging<'a> {
+    summary: String,
+    /// Whether there is more than one page.
+    keys: bool,
+    turn: Turn<'a>,
+    error: Option<String>,
+}
+
+impl<'a> Pager<'a> {
     /// A pager for `text` on a terminal of `columns` x `rows`. One row is kept
     /// for the status line and one so the prompt stays on screen.
     pub fn new(text: &str, columns: usize, rows: usize) -> Self {
@@ -43,7 +64,47 @@ impl Pager {
         if is_boxed_table(text) {
             view = view.pin(TABLE_HEAD);
         }
-        Self { view }
+        Self {
+            view,
+            columns: width,
+            rows,
+            paging: None,
+        }
+    }
+
+    /// Shows `summary` in the status line and, when `keys`, reads other pages
+    /// with `turn` on Ctrl+Left/Right.
+    pub fn paged(
+        mut self,
+        summary: String,
+        keys: bool,
+        turn: impl FnMut(PageTurn) -> Result<Option<(String, String)>, String> + 'a,
+    ) -> Self {
+        self.paging = Some(Paging {
+            summary,
+            keys,
+            turn: Box::new(turn),
+            error: None,
+        });
+        self
+    }
+
+    fn turn(&mut self, direction: PageTurn) {
+        let Some(paging) = &mut self.paging else {
+            return;
+        };
+        match (paging.turn)(direction) {
+            Ok(Some((text, summary))) => {
+                paging.summary = summary;
+                paging.error = None;
+                // Same columns stay in view; rows start at the top.
+                let left = self.view.columns().0 - 1;
+                self.view = Pager::new(&text, self.columns + 1, self.rows).view;
+                self.view.scroll_to(left);
+            }
+            Ok(None) => {}
+            Err(e) => paging.error = Some(e),
+        }
     }
 
     fn status(&self) -> Line {
@@ -60,18 +121,49 @@ impl Pager {
         if self.view.can_scroll_vertically() {
             keys.push("Up/Down");
         }
-        keys.push("q to close");
-        Line::styled(
-            Style::new().fg(Color::DarkGray),
-            format!("-- {} -- {}", parts.join(", "), keys.join(", ")),
-        )
+        let mut sections = Vec::new();
+        if !keys.is_empty() {
+            sections.push(keys.join(", "));
+        }
+        if let Some(paging) = &self.paging {
+            sections.push(paging.summary.clone());
+            if let Some(e) = &paging.error {
+                sections.push(format!("error: {}", e.replace('\n', " ")));
+            }
+            if paging.keys {
+                sections.push("Ctrl+Left/Right page".into());
+            }
+        }
+        sections.push("q to close".into());
+        // Without paging, `q` is listed with the other keys.
+        let separator = if self.paging.is_some() { " | " } else { ", " };
+        let text = format!("-- {} -- {}", parts.join(", "), sections.join(separator));
+        // Page turns redraw the frame, which a wrapped status line would break.
+        let text = match self.paging {
+            Some(_) => clip(&text, 0, self.columns),
+            None => text,
+        };
+        Line::styled(Style::new().fg(Color::DarkGray), text)
     }
 }
 
-impl Widget for Pager {
+impl Widget for Pager<'_> {
     type Output = ();
 
     fn on_key(&mut self, key: KeyEvent) -> Step<()> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Left => {
+                    self.turn(PageTurn::Previous);
+                    return Step::Continue;
+                }
+                KeyCode::Right => {
+                    self.turn(PageTurn::Next);
+                    return Step::Continue;
+                }
+                _ => {}
+            }
+        }
         self.view.on_key(key)
     }
 
@@ -86,7 +178,6 @@ impl Widget for Pager {
 mod tests {
     use super::*;
     use crate::ui::test_keys::{feed, key};
-    use crossterm::event::KeyCode;
 
     #[test]
     fn width_check() {
@@ -100,6 +191,8 @@ mod tests {
     #[test]
     fn clips_to_terminal_and_scrolls_right() {
         let table = "+------+------+------+\n| aaaa | bbbb | cccc |\n+------+------+------+";
+        let p = Pager::new(table, 40, 24);
+        assert!(p.render()[3].text().starts_with("-- cols 1-22 of 22 -- q"));
         let mut p = Pager::new(table, 12, 24);
         let lines: Vec<_> = p.render().iter().map(Line::text).collect();
         assert_eq!(lines[1], "| aaaa | bb");
@@ -110,6 +203,29 @@ mod tests {
         feed(&mut p, [key(KeyCode::Right)]);
         assert_eq!(p.render()[1].text(), " bbbb | ccc");
         assert_eq!(feed(&mut p, [key(KeyCode::Char('q'))]), Step::Done(()));
+    }
+
+    #[test]
+    fn ctrl_arrows_turn_pages() {
+        let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+        let wide = "x".repeat(100);
+        let mut asked = Vec::new();
+        let mut p = Pager::new(&wide, 90, 24).paged("showing 2 out of 4 rows".into(), true, |t| {
+            asked.push(t);
+            Ok((t == PageTurn::Next).then(|| ("page two".into(), "showing 3-4".into())))
+        });
+        let status = |p: &Pager| p.render().last().unwrap().text();
+        assert_eq!(
+            status(&p),
+            "-- cols 1-89 of 100 -- Left/Right scroll | showing 2 out of 4 rows | Ctrl+Left/Right page"
+        );
+        feed(&mut p, [ctrl(KeyCode::Left)]);
+        assert!(status(&p).contains("showing 2 out of 4"));
+        feed(&mut p, [ctrl(KeyCode::Right)]);
+        assert_eq!(p.render()[0].text(), "page two");
+        assert!(status(&p).contains("showing 3-4"));
+        drop(p);
+        assert_eq!(asked, [PageTurn::Previous, PageTurn::Next]);
     }
 
     #[test]

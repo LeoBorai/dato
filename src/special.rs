@@ -73,6 +73,13 @@ pub static COMMANDS: &[SpecialCommand] = &[
         run: commands::table_format,
     },
     SpecialCommand {
+        names: &["\\settings"],
+        syntax: "\\settings [key [value]]",
+        help: "Show or change a setting (row_limit).",
+        needs_connection: false,
+        run: commands::settings,
+    },
+    SpecialCommand {
         names: &["\\connect"],
         syntax: "\\connect [server [args]]",
         help: "Connect to a database; without arguments, choose interactively.",
@@ -304,6 +311,29 @@ mod tests {
         let info = text(&s.handle("\\T"));
         assert!(info.contains("csv") && info.contains("vertical"));
         assert!(matches!(&s.handle("\\T nope")[0], Output::Error(_)));
+    }
+
+    #[test]
+    fn settings_get_and_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let mut s = session();
+        s.use_settings(200, Some(path.clone()));
+        assert_eq!(text(&s.handle("\\settings row_limit")), "row_limit = 200\n");
+        assert_eq!(
+            text(&s.handle("\\settings row_limit 50")),
+            "row_limit = 50\n"
+        );
+        assert_eq!(text(&s.handle("\\settings")), "row_limit = 50\n");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("row_limit = 50\n")
+        );
+        for bad in ["\\settings row_limit -1", "\\settings nope"] {
+            assert!(matches!(&s.handle(bad)[0], Output::Error(_)), "{bad}");
+        }
+        assert_eq!(s.row_limit(), 50);
     }
 
     #[test]

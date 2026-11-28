@@ -237,6 +237,32 @@ pub fn table_format(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
     }
 }
 
+/// `\\settings [row_limit [value]]`: shows or changes a setting.
+pub fn settings(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
+    let mut words = arg.unwrap_or("row_limit").split_whitespace();
+    let key = words.next().unwrap_or("row_limit");
+    if key != "row_limit" {
+        return vec![Output::Error(format!(
+            "unknown setting: {key} (supported: row_limit)"
+        ))];
+    }
+    match (words.next(), words.next()) {
+        (None, _) => {}
+        (Some(value), None) => {
+            let Ok(limit) = value.parse() else {
+                return vec![Output::Error(format!(
+                    "invalid row_limit: {value} (use a number; 0 disables it)"
+                ))];
+            };
+            if let Err(e) = s.save_row_limit(limit) {
+                return vec![Output::Error(format!("cannot save settings: {e}"))];
+            }
+        }
+        _ => return vec![Output::Error("usage: \\settings row_limit [value]".into())],
+    }
+    vec![Output::Text(format!("row_limit = {}\n", s.row_limit()))]
+}
+
 /// `\\connect` alone opens the wizard; `\\connect <server> <args>` parses the
 /// server's connection arguments. The shell performs the actual connection.
 pub fn connect(_s: &mut Session, arg: Option<&str>) -> Vec<Output> {

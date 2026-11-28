@@ -2,6 +2,7 @@
 //! Shared by the interactive shell and by batch mode. A session may be
 //! disconnected; `connect` opens or replaces its connection.
 
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -9,11 +10,12 @@ use super::interrupt;
 use crate::client::{self as db, Client, ClientError, ConnectOptions, ResultSet, StatementResult};
 pub use crate::client::{Relation, RelationKind};
 use crate::dialect::{Dialect, Qualifier};
+use crate::paging::{self, ResultPage};
 use crate::render::{Format, render_to_string_with};
 use crate::safeguard::{self, Prompter, Safeguard};
 use crate::server::Server;
 use crate::store::{default_name, prompt_detail};
-use crate::{special, sql};
+use crate::{settings, special, sql};
 
 /// What the editor completes from.
 #[derive(Debug, Default, Clone)]
@@ -78,6 +80,8 @@ impl SchemaCache {
 pub enum Output {
     /// Rendered result or informational text, for stdout.
     Text(String),
+    /// A result that got a row limit; the shell can page through it.
+    Page(Box<ResultPage>),
     /// Row-count/timing line, for stdout. Only produced when `show_status` is set.
     Status(String),
     /// Error message, for stderr.
@@ -147,6 +151,11 @@ pub struct Session {
     safeguard: Option<Safeguard>,
     /// Asks the user on behalf of the safeguard.
     prompter: Box<dyn Prompter>,
+    /// Rows per page; `0` means no limit. Applied in the interactive shell
+    /// only, so scripts and exports always get every row.
+    row_limit: u64,
+    /// Where `\\settings` saves changes.
+    settings_file: Option<PathBuf>,
 }
 
 pub fn status_line(result: &StatementResult, elapsed: Duration) -> String {
@@ -186,6 +195,8 @@ impl Session {
             last_options: None,
             safeguard: None,
             prompter: Box::new(safeguard::Deny),
+            row_limit: 0,
+            settings_file: None,
         }
     }
 
@@ -317,6 +328,57 @@ impl Session {
         self.colors = on;
     }
 
+    pub fn row_limit(&self) -> u64 {
+        self.row_limit
+    }
+
+    /// Applies the row limit and remembers where to save it.
+    pub fn use_settings(&mut self, row_limit: u64, file: Option<PathBuf>) {
+        self.row_limit = row_limit;
+        self.settings_file = file;
+    }
+
+    /// Changes the row limit and saves it to the settings file.
+    pub fn save_row_limit(&mut self, row_limit: u64) -> std::io::Result<()> {
+        if let Some(path) = &self.settings_file {
+            settings::set_at(path, "row_limit", &row_limit.to_string())?;
+        }
+        self.row_limit = row_limit;
+        Ok(())
+    }
+
+    /// Reads the page of `page`'s query that starts at `offset`. On failure
+    /// `page` is left as it was.
+    pub fn turn_page(&mut self, page: &mut ResultPage, offset: u64) -> Result<(), String> {
+        let client = self.client.as_deref_mut().ok_or(NotConnected.to_string())?;
+        let results = {
+            let _armed = interrupt::arm(client.interrupt_handle());
+            client.execute(&paging::limited(&page.sql, page.limit, offset))
+        }
+        .map_err(|e| e.to_string())?;
+        let Some(StatementResult::Rows(rs)) = results.first() else {
+            return Err("the query returned no rows".into());
+        };
+        page.offset = offset;
+        page.rows = rs.rows.len() as u64;
+        page.text = render_to_string_with(rs, page.format, self.colors);
+        Ok(())
+    }
+
+    /// Rows `stmt` returns without a limit, when the server can count them.
+    fn count_rows(&mut self, stmt: &str) -> Option<u64> {
+        let client = self.client.as_deref_mut()?;
+        let _armed = interrupt::arm(client.interrupt_handle());
+        let results = client.execute(&paging::count_query(stmt)).ok()?;
+        let Some(StatementResult::Rows(rs)) = results.first() else {
+            return None;
+        };
+        match rs.rows.first()?.first()? {
+            db::Value::Integer(n) => u64::try_from(*n).ok(),
+            _ => None,
+        }
+    }
+
     pub fn format(&self) -> Format {
         self.format
     }
@@ -371,9 +433,9 @@ impl Session {
             return special::dispatch(self, trimmed);
         }
         let dialect = self.current_dialect();
-        let Some(client) = self.client.as_deref_mut() else {
+        if self.client.is_none() {
             return vec![Output::Error(NotConnected.to_string())];
-        };
+        }
         let (body, vertical) = sql::split_vertical(input);
         let statements = sql::split_statements_with(body, &dialect.lex_rules());
         // Checked before running anything, so an abort leaves no partial work.
@@ -389,10 +451,20 @@ impl Session {
         let mut refresh = false;
         let last = statements.len().saturating_sub(1);
         for (i, stmt) in statements.iter().enumerate() {
+            let limit = self.row_limit;
+            let paged =
+                self.show_status && limit > 0 && paging::can_limit(stmt, &dialect.lex_rules());
+            let Some(client) = self.client.as_deref_mut() else {
+                break;
+            };
             let started = Instant::now();
             let result = {
                 let _armed = interrupt::arm(client.interrupt_handle());
-                client.execute(stmt)
+                if paged {
+                    client.execute(&paging::limited(stmt, limit, 0))
+                } else {
+                    client.execute(stmt)
+                }
             };
             let elapsed = started.elapsed();
             self.last_elapsed = Some(elapsed);
@@ -406,11 +478,27 @@ impl Session {
                                 } else {
                                     self.format
                                 };
-                                outputs.push(Output::Text(render_to_string_with(
-                                    rs,
-                                    fmt,
-                                    self.colors,
-                                )));
+                                let text = render_to_string_with(rs, fmt, self.colors);
+                                if !paged {
+                                    outputs.push(Output::Text(text));
+                                } else {
+                                    let rows = rs.rows.len() as u64;
+                                    // A short page is the whole result.
+                                    let total = if rows < limit {
+                                        Some(rows)
+                                    } else {
+                                        self.count_rows(stmt)
+                                    };
+                                    outputs.push(Output::Page(Box::new(ResultPage {
+                                        sql: stmt.to_string(),
+                                        format: fmt,
+                                        limit,
+                                        offset: 0,
+                                        rows,
+                                        total,
+                                        text,
+                                    })));
+                                }
                             }
                             StatementResult::Affected(_) => {}
                         }
@@ -447,6 +535,7 @@ mod tests {
         out.iter()
             .map(|o| match o {
                 Output::Text(t) | Output::Status(t) | Output::Error(t) => t.clone(),
+                Output::Page(p) => format!("{}{}", p.text, p.summary()),
                 Output::Quit => "<quit>".into(),
                 other => format!("{other:?}"),
             })
@@ -606,6 +695,44 @@ mod tests {
         s.connect(&ConnectOptions::sqlite(dir.path().join("a.db").to_str()))
             .unwrap();
         assert_eq!(s.safeguard, None);
+    }
+
+    fn numbers(status: bool, row_limit: u64) -> Session {
+        let mut s = session(status);
+        s.handle("create table t(n); insert into t values (1),(2),(3),(4),(5);");
+        s.use_settings(row_limit, None);
+        s
+    }
+
+    fn page(out: &[Output]) -> ResultPage {
+        match &out[0] {
+            Output::Page(p) => (**p).clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn row_limit_pages_through_a_query() {
+        let mut s = numbers(true, 2);
+        s.format = Format::Tsv;
+        let mut p = page(&s.handle("select n from t order by n;"));
+        assert_eq!(p.text, "n\n1\n2\n");
+        assert_eq!(p.summary(), "showing 2 out of 5 rows");
+        s.turn_page(&mut p, 4).unwrap();
+        assert_eq!(p.text, "n\n5\n");
+        assert_eq!(p.summary(), "showing 5-5 out of 5 rows");
+        assert!(p.has_previous() && !p.has_next());
+    }
+
+    #[test]
+    fn row_limit_is_off_for_zero_batch_and_own_limit() {
+        for (mut s, sql) in [
+            (numbers(true, 0), "select n from t;"),
+            (numbers(false, 2), "select n from t;"),
+            (numbers(true, 2), "select n from t limit 4;"),
+        ] {
+            assert!(matches!(&s.handle(sql)[0], Output::Text(_)), "{sql}");
+        }
     }
 
     #[test]

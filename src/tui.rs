@@ -17,9 +17,10 @@ use reedline::{
 use crate::cli::cmd::ask_password;
 use crate::client::ConnectOptions;
 use crate::editor::{self, external};
+use crate::paging::ResultPage;
 use crate::paths;
 use crate::store::default_name;
-use crate::ui::organisms::{ConnectWizard, NewConnection, Pager, too_tall, too_wide};
+use crate::ui::organisms::{ConnectWizard, NewConnection, PageTurn, Pager, too_tall, too_wide};
 use crate::ui::{server_color, server_title, term};
 use nu_ansi_term::{Color, Style};
 use session::{Output, PromptInfo, Session, Target};
@@ -227,12 +228,14 @@ pub fn emit(outputs: &[Output], out: &mut dyn Write, err: &mut dyn Write, colors
                     let _ = out.write_all(b"\n");
                 }
             }
-            Output::Status(s) => {
-                if colors.stdout {
-                    let _ = writeln!(out, "{}", dim().paint(s));
-                } else {
-                    let _ = writeln!(out, "{s}");
+            Output::Status(s) => write_status(s, out, colors),
+            Output::Page(page) => {
+                let _ = out.write_all(page.text.as_bytes());
+                if !page.text.ends_with('\n') {
+                    let _ = out.write_all(b"\n");
                 }
+                let note = format!("-- {} (row_limit {}) --", page.summary(), page.limit);
+                write_status(&note, out, colors);
             }
             Output::Disconnected(t) => {
                 let _ = writeln!(out, "{}", disconnected_line(t, colors.stdout));
@@ -270,6 +273,41 @@ fn page(text: &str) -> bool {
     }
     // No pager (e.g. raw mode unavailable): fall back to plain output.
     term::run(&mut Pager::new(text, columns as usize, rows as usize)).is_ok()
+}
+
+fn write_status(s: &str, out: &mut dyn Write, colors: Colors) {
+    if colors.stdout {
+        let _ = writeln!(out, "{}", dim().paint(s));
+    } else {
+        let _ = writeln!(out, "{s}");
+    }
+}
+
+/// Shows a limited result in the pager when it does not fit the terminal or has
+/// more pages. Returns `false` (and shows nothing) otherwise.
+fn page_rows(session: &mut Session, page: &mut ResultPage) -> bool {
+    if !std::io::stdout().is_terminal() {
+        return false;
+    }
+    let Ok((columns, rows)) = crossterm::terminal::size() else {
+        return false;
+    };
+    let (columns, rows) = (columns as usize, rows as usize);
+    if !page.is_partial() && !too_wide(&page.text, columns) && !too_tall(&page.text, rows) {
+        return false;
+    }
+    let text = page.text.clone();
+    let mut pager =
+        Pager::new(&text, columns, rows).paged(page.summary(), page.is_partial(), |direction| {
+            let offset = match direction {
+                PageTurn::Next if page.has_next() => page.offset + page.limit,
+                PageTurn::Previous if page.has_previous() => page.offset.saturating_sub(page.limit),
+                _ => return Ok(None),
+            };
+            session.turn_page(page, offset)?;
+            Ok(Some((page.text.clone(), page.summary())))
+        });
+    term::run(&mut pager).is_ok()
 }
 
 /// Asks for the password when the options need one, connects and reports the
@@ -406,6 +444,15 @@ pub fn run(mut session: Session) -> i32 {
                             false
                         }
                         Output::Text(text) if page(&text) => false,
+                        Output::Page(mut rows) => {
+                            !page_rows(&mut session, &mut rows)
+                                && emit(
+                                    &[Output::Page(rows)],
+                                    &mut stdout,
+                                    &mut stderr,
+                                    Colors::detect(),
+                                )
+                        }
                         other => emit(&[other], &mut stdout, &mut stderr, Colors::detect()),
                     };
                     if quit {
