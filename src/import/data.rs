@@ -1,4 +1,4 @@
-//! Tabular data (CSV, JSON): parsing, and writing it as SQL.
+//! Tabular data: CSV and JSON parsing, and writing rows as SQL.
 
 use serde_json::Value as Json;
 
@@ -18,6 +18,7 @@ pub(super) enum Cell {
     /// A JSON number, digit for digit.
     Number(String),
     Text(String),
+    Bytes(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,25 +27,80 @@ pub(super) enum ColumnType {
     Real,
     Boolean,
     Text,
+    // The rest come from Parquet schemas only.
+    UInt64,
+    Decimal {
+        precision: i32,
+        scale: i32,
+    },
+    Date,
+    Time,
+    /// `utc` marks an instant rather than a wall-clock reading.
+    Timestamp {
+        utc: bool,
+    },
+    Binary,
 }
 
 impl ColumnType {
-    fn sql(self) -> &'static str {
-        match self {
-            ColumnType::Integer => "BIGINT",
-            ColumnType::Real => "DOUBLE PRECISION",
-            ColumnType::Boolean => "BOOLEAN",
-            ColumnType::Text => "TEXT",
-        }
+    /// The type to declare on `server`.
+    fn sql(self, server: Server) -> String {
+        use Server::{MySql, PostgreSql, Sqlite};
+        let name = match (self, server) {
+            (ColumnType::Integer, _) => "BIGINT",
+            (ColumnType::Real, _) => "DOUBLE PRECISION",
+            (ColumnType::Boolean, _) => "BOOLEAN",
+            (ColumnType::Text, _) => "TEXT",
+            // SQLite would turn digits beyond its integers and doubles into floats.
+            (ColumnType::UInt64, Sqlite) => "TEXT",
+            (ColumnType::UInt64, _) => "NUMERIC(20,0)",
+            (ColumnType::Decimal { precision, .. }, Sqlite) if precision > 15 => "TEXT",
+            // MySQL's limits.
+            (ColumnType::Decimal { precision, scale }, MySql) if precision > 65 || scale > 30 => {
+                "TEXT"
+            }
+            (ColumnType::Decimal { precision, scale }, _) => {
+                return format!("NUMERIC({precision},{scale})");
+            }
+            (ColumnType::Date, _) => "DATE",
+            (ColumnType::Time, MySql) => "TIME(6)",
+            (ColumnType::Time, _) => "TIME",
+            // MySQL's `TIMESTAMP` ends in 2038.
+            (ColumnType::Timestamp { .. }, MySql) => "DATETIME(6)",
+            (ColumnType::Timestamp { utc: true }, PostgreSql) => "TIMESTAMPTZ",
+            (ColumnType::Timestamp { .. }, _) => "TIMESTAMP",
+            (ColumnType::Binary, Sqlite) => "BLOB",
+            (ColumnType::Binary, MySql) => "LONGBLOB",
+            (ColumnType::Binary, PostgreSql) => "BYTEA",
+        };
+        name.to_string()
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Data {
+pub struct Data {
     columns: Vec<String>,
     /// Type of each column when the table has to be created.
     types: Vec<ColumnType>,
     rows: Vec<Vec<Cell>>,
+}
+
+impl Data {
+    pub(super) fn new(
+        columns: Vec<String>,
+        types: Vec<ColumnType>,
+        rows: Vec<Vec<Cell>>,
+    ) -> Result<Self, String> {
+        if columns.is_empty() {
+            return Err("the file has no columns".into());
+        }
+        check_columns(&columns)?;
+        Ok(Self {
+            columns,
+            types,
+            rows,
+        })
+    }
 }
 
 /// Splits CSV (RFC 4180) into records. An empty unquoted field is `None`, so it
@@ -193,7 +249,7 @@ fn json_type(cell: &Cell) -> Option<ColumnType> {
         Cell::Number(n) if n.parse::<i64>().is_ok() => Some(ColumnType::Integer),
         // Digits a double cannot hold are kept as text.
         Cell::Number(n) if is_real(n) => Some(ColumnType::Real),
-        Cell::Number(_) | Cell::Text(_) => Some(ColumnType::Text),
+        Cell::Number(_) | Cell::Text(_) | Cell::Bytes(_) => Some(ColumnType::Text),
     }
 }
 
@@ -300,6 +356,13 @@ fn literal(server: Server, column: ColumnType, cell: &Cell) -> String {
         // CSV values are always quoted: the server converts them to the type of
         // the column they go into.
         Cell::Number(t) | Cell::Text(t) => quote_text(server, t),
+        Cell::Bytes(bytes) => {
+            let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            match server {
+                Server::PostgreSql => format!("decode('{hex}', 'hex')"),
+                Server::Sqlite | Server::MySql => format!("X'{hex}'"),
+            }
+        }
     }
 }
 
@@ -387,7 +450,7 @@ pub(super) fn insert(
                 .columns
                 .iter()
                 .zip(&data.types)
-                .map(|(c, t)| format!("{} {}", quote_ident(server, c), t.sql()))
+                .map(|(c, t)| format!("{} {}", quote_ident(server, c), t.sql(server)))
                 .collect();
             client.execute(&format!(
                 "CREATE TABLE {} ({})",

@@ -434,7 +434,7 @@ impl Session {
             || safeguard::allows(level, self.last_options.as_ref(), self.prompter.as_mut())
     }
 
-    /// Imports the file at `path`; `table` names the table of a CSV or JSON file.
+    /// Imports the file at `path`; `table` names the table of a data file.
     pub fn import(&mut self, path: &Path, table: Option<&str>) -> Vec<Output> {
         match self.try_import(path, table) {
             Ok(done) => vec![Output::Text(format!("{done}\n"))],
@@ -445,8 +445,9 @@ impl Session {
     fn try_import(&mut self, path: &Path, table: Option<&str>) -> Result<String, ImportError> {
         let Some(format) = FileFormat::of(path) else {
             return Err(ImportError::Invalid(format!(
-                "unsupported file: {} (supported: .csv, .json, .sql)",
-                path.display()
+                "unsupported file: {} (supported: .{})",
+                path.display(),
+                import::EXTENSIONS.join(", .")
             )));
         };
         if format == FileFormat::Sql && table.is_some() {
@@ -454,13 +455,13 @@ impl Session {
                 "an SQL dump names its own tables".into(),
             ));
         }
-        let text = import::read(path)?;
         let server = self
             .server()
             .ok_or(ImportError::Invalid(NotConnected.to_string()))?;
-        let dump = match format {
-            FileFormat::Sql => Some(Dump::parse(server, &text)?),
-            _ => None,
+        // The whole file is read before anything is sent.
+        let (dump, data) = match format {
+            FileFormat::Sql => (Some(Dump::parse(server, &import::read(path)?)?), None),
+            _ => (None, Some(import::read_table(format, path)?)),
         };
         if let Some(dump) = &dump
             && !self.allowed(&dump.statements(server))
@@ -474,12 +475,13 @@ impl Session {
         let started = Instant::now();
         let result = {
             let _armed = interrupt::arm(cancel.clone());
-            match &dump {
-                Some(dump) => dump.run(client, &cancel),
-                None => {
+            match (&dump, &data) {
+                (Some(dump), _) => dump.run(client, &cancel),
+                (None, Some(data)) => {
                     let table = table.map_or_else(|| import::table_name(path), String::from);
-                    import::load(client, format, &text, &table, &cancel)
+                    import::load(client, data, &table, &cancel)
                 }
+                (None, None) => Err(ImportError::Invalid("nothing to import".into())),
             }
         };
         self.last_elapsed = Some(started.elapsed());
@@ -795,6 +797,76 @@ mod tests {
             "Ran 4 statements.\n"
         );
         assert!(s.schema().read().unwrap().find("d").is_some());
+    }
+
+    /// One required column per entry of `schema`, written by `write`.
+    fn parquet_file(path: &Path) {
+        use parquet::data_type::{ByteArray, ByteArrayType, Int32Type, Int64Type};
+        use parquet::file::writer::SerializedFileWriter;
+        use parquet::schema::parser::parse_message_type;
+
+        let schema = "message m { \
+            required int64 id; \
+            optional binary name (UTF8); \
+            required binary raw; \
+            required int32 day (DATE); \
+            required int64 at (TIMESTAMP(NANOS,false)); \
+            required int64 price (DECIMAL(10,2)); }";
+        let mut writer = SerializedFileWriter::new(
+            std::fs::File::create(path).unwrap(),
+            Arc::new(parse_message_type(schema).unwrap()),
+            Default::default(),
+        )
+        .unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut index = 0;
+        while let Some(mut column) = group.next_column().unwrap() {
+            let bytes = |v: &[&str]| v.iter().map(|s| ByteArray::from(*s)).collect::<Vec<_>>();
+            match index {
+                0 => column.typed::<Int64Type>().write_batch(&[1, 2], None, None),
+                1 => column.typed::<ByteArrayType>().write_batch(
+                    &bytes(&["it's"]),
+                    Some(&[1, 0]),
+                    None,
+                ),
+                2 => column
+                    .typed::<ByteArrayType>()
+                    .write_batch(&bytes(&["A", "B"]), None, None),
+                3 => column.typed::<Int32Type>().write_batch(&[0, 1], None, None),
+                4 => column
+                    .typed::<Int64Type>()
+                    .write_batch(&[1, 2_000_000_000], None, None),
+                _ => column
+                    .typed::<Int64Type>()
+                    .write_batch(&[1250, -5], None, None),
+            }
+            .unwrap();
+            column.close().unwrap();
+            index += 1;
+        }
+        group.close().unwrap();
+        writer.close().unwrap();
+    }
+
+    #[test]
+    fn imports_parquet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.parquet");
+        parquet_file(&path);
+        let mut s = session(false);
+        s.format = Format::Tsv;
+        let out = texts(&s.handle(&format!("\\import @{}", path.display())));
+        assert_eq!(out, "Imported 2 rows into new table items.\n");
+        assert_eq!(
+            texts(&s.handle("select id, name, hex(raw) as raw, day, at, price from items;")),
+            "id\tname\traw\tday\tat\tprice\n\
+             1\tit's\t41\t1970-01-01\t1970-01-01 00:00:00.000000001\t12.5\n\
+             2\t\t42\t1970-01-02\t1970-01-01 00:00:02.000000000\t-0.05\n"
+        );
+
+        std::fs::write(&path, "not parquet").unwrap();
+        let out = texts(&s.handle(&format!("\\import @{}", path.display())));
+        assert!(out.contains("cannot read Parquet file"), "{out}");
     }
 
     #[test]

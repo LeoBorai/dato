@@ -1,10 +1,12 @@
-//! `\import`: loads a CSV file, a JSON file or an SQL dump into the connection.
+//! `\import`: loads a CSV, JSON or Parquet file, or an SQL dump, into the
+//! connection.
 //!
-//! CSV and JSON files hold one table each. It is created when missing and
+//! CSV, JSON and Parquet files hold one table each. It is created when missing and
 //! appended to otherwise. SQL dumps are run statement by statement.
 
 mod data;
 mod dump;
+mod parquet;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,15 +14,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::client::{Client, ClientError, Interrupt};
 
+pub use data::Data;
 pub use dump::Dump;
 
 /// File extensions `\import` reads, lower case.
-pub const EXTENSIONS: [&str; 3] = ["csv", "json", "sql"];
+pub const EXTENSIONS: [&str; 4] = ["csv", "json", "parquet", "sql"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileFormat {
     Csv,
     Json,
+    Parquet,
     Sql,
 }
 
@@ -30,6 +34,7 @@ impl FileFormat {
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "csv" => Some(Self::Csv),
             "json" => Some(Self::Json),
+            "parquet" => Some(Self::Parquet),
             "sql" => Some(Self::Sql),
             _ => None,
         }
@@ -104,20 +109,24 @@ impl Interrupt for Cancel {
     }
 }
 
-/// Loads the CSV or JSON `text` into `table` in one transaction. Returns what
-/// was done, for the user.
+/// Reads the table held by a CSV, JSON or Parquet file.
+pub fn read_table(format: FileFormat, path: &Path) -> Result<Data, ImportError> {
+    let parsed = match format {
+        FileFormat::Csv => data::parse_csv(&read(path)?),
+        FileFormat::Json => data::parse_json(&read(path)?),
+        FileFormat::Parquet => return parquet::read(path),
+        FileFormat::Sql => Err("an SQL dump is not a table".into()),
+    };
+    parsed.map_err(ImportError::Invalid)
+}
+
+/// Writes `data` into `table` in one transaction. Returns what was done, for
+/// the user.
 pub fn load(
     client: &mut dyn Client,
-    format: FileFormat,
-    text: &str,
+    data: &Data,
     table: &str,
     cancel: &Cancel,
 ) -> Result<String, ImportError> {
-    let data = match format {
-        FileFormat::Csv => data::parse_csv(text),
-        FileFormat::Json => data::parse_json(text),
-        FileFormat::Sql => Err("an SQL dump is not a table".into()),
-    }
-    .map_err(ImportError::Invalid)?;
-    data::insert(client, &data, table, cancel)
+    data::insert(client, data, table, cancel)
 }

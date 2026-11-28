@@ -239,7 +239,7 @@ pub fn table_format(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
 
 /// `\\import @file [table]`: the `@` that opens file completion is optional.
 pub fn import(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
-    const USAGE: &str = "usage: \\import @file.(csv|json|sql) [table]";
+    const USAGE: &str = "usage: \\import @file.(csv|json|parquet|sql) [table]";
     let words = match split_words(arg.unwrap_or_default()) {
         Ok(w) => w,
         Err(e) => return vec![Output::Error(e)],

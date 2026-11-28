@@ -25,6 +25,7 @@ ctrlc = "3"
 dirs = "7"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal-rust"] }
 nu-ansi-term = "0.50"
+parquet = { version = "60.2.0", default-features = false, features = ["snap", "flate2-rust_backened", "zstd", "lz4", "brotli", "json"] }
 postgres = "0.19"
 reedline = "~0.53"
 rpassword = "7.5.5"

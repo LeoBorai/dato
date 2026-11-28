@@ -68,7 +68,7 @@ pub static COMMANDS: &[SpecialCommand] = &[
     SpecialCommand {
         names: &["\\import"],
         syntax: "\\import @file [table]",
-        help: "Import a CSV, JSON or SQL dump file.",
+        help: "Import a CSV, JSON, Parquet or SQL dump file.",
         needs_connection: true,
         run: commands::import,
     },
