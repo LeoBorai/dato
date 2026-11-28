@@ -116,6 +116,7 @@ A successful connect replaces the current connection; a failed one keeps it.
 | `\d [table]`, `describe` | Describe a table's columns |
 | `\structure` | Show every table and view with columns, nullability, checks, defaults and foreign keys |
 | `\T [format]` | Show or set the output format |
+| `\settings [row_limit [value]]` | Show or change a setting |
 | `\connect [server [args]]` | Connect to a database; without arguments, choose interactively |
 | `\disconnect` | Close the current connection |
 | `\reconnect` | Reopen the last connection |
@@ -145,10 +146,29 @@ Left/Right (or `h`/`l`) scroll 8 columns, Home/End jump to the edges,
 Up/Down/PageUp/PageDown scroll rows of tall results, and `q`, Enter or Esc close it.
 The last view stays on screen.
 
+### Row limit
+
+In the interactive shell, a `SELECT` (or read-only `WITH`) query without a `LIMIT`
+is read one page at a time: dato appends `LIMIT 200` and counts the total rows with
+a second `COUNT(*)` query. The status line shows `showing 200 out of 123,456 rows`,
+and Ctrl+Right / Ctrl+Left in the viewer move to the next or previous page. Each
+page runs the query again; add an `ORDER BY` to keep pages stable.
+
+Queries with their own `LIMIT`, `OFFSET`, `FETCH`, `FOR ...` or `INTO` are sent
+unchanged, and so is everything run with `-e` or piped input.
+
+Set the page size with `\settings row_limit 100` or in `~/.dato/settings.toml`;
+`0` disables the limit:
+
+```toml
+row_limit = 200
+```
+
 Application data lives in `~/.dato` (created with mode `0700` on Unix):
 
 | File | Contents |
 |---|---|
+| `~/.dato/settings.toml` | Settings: `colors`, `row_limit` |
 | `~/.dato/history` | Shell history (last 1000 entries) |
 | `~/.dato/edit.sql`, `~/.dato/edit-*.sql` | Buffers for the external editor (Ctrl-O, `\e`) |
 

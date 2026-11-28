@@ -116,6 +116,11 @@ impl Viewport {
         self
     }
 
+    /// Moves the first visible column to `left`, within bounds.
+    pub fn scroll_to(&mut self, left: usize) {
+        self.left = left.min(self.max_left());
+    }
+
     /// Lines available to the scrolling body.
     fn body_height(&self) -> usize {
         self.height.saturating_sub(self.pinned).max(1)

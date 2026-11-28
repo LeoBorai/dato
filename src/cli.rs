@@ -149,11 +149,9 @@ pub fn run() -> ExitCode {
         }
     };
     let mut session = Session::disconnected(format, interactive);
-    session.set_colors(
-        crate::settings::Settings::load_or_init().colors
-            && io::stdout().is_terminal()
-            && tui::no_color_unset(),
-    );
+    let settings = crate::settings::Settings::load_or_init();
+    session.set_colors(settings.colors && io::stdout().is_terminal() && tui::no_color_unset());
+    session.use_settings(settings.row_limit, crate::paths::settings_file());
     match opts {
         None if !interactive => {
             eprintln!("{}", tui::error_line(TARGET_REQUIRED, tui::use_color()));
