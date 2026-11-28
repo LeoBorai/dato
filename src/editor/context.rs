@@ -18,6 +18,8 @@ pub enum Expect {
     Databases,
     /// Output format names (after `\\T`).
     Formats,
+    /// Files and folders (the `@` argument of `\\import`).
+    Files,
 }
 
 /// A table or view named in the statement, with its alias when it has one.
@@ -207,6 +209,23 @@ pub fn analyze_with(line: &str, pos: usize, server: Server) -> Context {
         .is_some_and(|gap| !gap.is_empty() && gap.trim().is_empty())
     {
         ctx.expect = vec![Expect::Formats];
+        return ctx;
+    }
+
+    // `\import @path`: the fragment runs from the `@` to the cursor.
+    if let Some(rest) = line[..pos].trim_start().strip_prefix("\\import")
+        && rest.starts_with(char::is_whitespace)
+    {
+        let arg = rest.trim_start();
+        // A quoted path may hold spaces.
+        let open = arg
+            .strip_prefix("@\"")
+            .map_or(!arg.contains(char::is_whitespace), |q| !q.contains('"'));
+        if arg.starts_with('@') && open {
+            ctx.start = pos - arg.len();
+            ctx.prefix = arg.to_string();
+            ctx.expect = vec![Expect::Files];
+        }
         return ctx;
     }
 

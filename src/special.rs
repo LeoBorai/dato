@@ -66,6 +66,13 @@ pub static COMMANDS: &[SpecialCommand] = &[
         run: commands::structure,
     },
     SpecialCommand {
+        names: &["\\import"],
+        syntax: "\\import @file [table]",
+        help: "Import a CSV, JSON or SQL dump file.",
+        needs_connection: true,
+        run: commands::import,
+    },
+    SpecialCommand {
         names: &["\\T"],
         syntax: "\\T [format]",
         help: "Set the output format; without argument, show it.",

@@ -2,7 +2,7 @@
 //! Shared by the interactive shell and by batch mode. A session may be
 //! disconnected; `connect` opens or replaces its connection.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use super::interrupt;
 use crate::client::{self as db, Client, ClientError, ConnectOptions, ResultSet, StatementResult};
 pub use crate::client::{Relation, RelationKind};
 use crate::dialect::{Dialect, Qualifier};
+use crate::import::{self, Cancel, Dump, FileFormat, ImportError};
 use crate::paging::{self, ResultPage};
 use crate::render::{Format, render_to_string_with};
 use crate::safeguard::{self, Prompter, Safeguard};
@@ -423,6 +424,70 @@ impl Session {
         *self.schema.write().unwrap() = cache;
     }
 
+    /// Whether the safeguard lets `statements` be sent.
+    fn allowed(&mut self, statements: &[&str]) -> bool {
+        let rules = self.current_dialect().lex_rules();
+        let Some(level) = self.safeguard else {
+            return true;
+        };
+        !statements.iter().any(|s| safeguard::is_guarded(s, &rules))
+            || safeguard::allows(level, self.last_options.as_ref(), self.prompter.as_mut())
+    }
+
+    /// Imports the file at `path`; `table` names the table of a CSV or JSON file.
+    pub fn import(&mut self, path: &Path, table: Option<&str>) -> Vec<Output> {
+        match self.try_import(path, table) {
+            Ok(done) => vec![Output::Text(format!("{done}\n"))],
+            Err(e) => vec![Output::Error(e.to_string())],
+        }
+    }
+
+    fn try_import(&mut self, path: &Path, table: Option<&str>) -> Result<String, ImportError> {
+        let Some(format) = FileFormat::of(path) else {
+            return Err(ImportError::Invalid(format!(
+                "unsupported file: {} (supported: .csv, .json, .sql)",
+                path.display()
+            )));
+        };
+        if format == FileFormat::Sql && table.is_some() {
+            return Err(ImportError::Invalid(
+                "an SQL dump names its own tables".into(),
+            ));
+        }
+        let text = import::read(path)?;
+        let server = self
+            .server()
+            .ok_or(ImportError::Invalid(NotConnected.to_string()))?;
+        let dump = match format {
+            FileFormat::Sql => Some(Dump::parse(server, &text)?),
+            _ => None,
+        };
+        if let Some(dump) = &dump
+            && !self.allowed(&dump.statements(server))
+        {
+            return Err(ImportError::Invalid("import aborted by safeguard".into()));
+        }
+        let Some(client) = self.client.as_deref_mut() else {
+            return Err(ImportError::Invalid(NotConnected.to_string()));
+        };
+        let cancel = Cancel::new(client.interrupt_handle());
+        let started = Instant::now();
+        let result = {
+            let _armed = interrupt::arm(cancel.clone());
+            match &dump {
+                Some(dump) => dump.run(client, &cancel),
+                None => {
+                    let table = table.map_or_else(|| import::table_name(path), String::from);
+                    import::load(client, format, &text, &table, &cancel)
+                }
+            }
+        };
+        self.last_elapsed = Some(started.elapsed());
+        // Even a failed dump may have changed the schema.
+        self.refresh_schema();
+        result
+    }
+
     /// Runs one complete input and returns what to print, in order.
     pub fn handle(&mut self, input: &str) -> Vec<Output> {
         let trimmed = input.trim();
@@ -439,12 +504,7 @@ impl Session {
         let (body, vertical) = sql::split_vertical(input);
         let statements = sql::split_statements_with(body, &dialect.lex_rules());
         // Checked before running anything, so an abort leaves no partial work.
-        if let Some(level) = self.safeguard
-            && statements
-                .iter()
-                .any(|s| safeguard::is_guarded(s, &dialect.lex_rules()))
-            && !safeguard::allows(level, self.last_options.as_ref(), self.prompter.as_mut())
-        {
+        if !self.allowed(&statements) {
             return vec![Output::Error("query aborted by safeguard".into())];
         }
         let mut outputs = Vec::new();
@@ -695,6 +755,80 @@ mod tests {
         s.connect(&ConnectOptions::sqlite(dir.path().join("a.db").to_str()))
             .unwrap();
         assert_eq!(s.safeguard, None);
+    }
+
+    fn import(s: &mut Session, dir: &Path, name: &str, content: &str, table: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        texts(&s.handle(&format!("\\import @{} {table}", path.display())))
+    }
+
+    #[test]
+    fn imports_csv_json_and_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut s = session(false);
+        s.format = Format::Tsv;
+
+        let csv = "id,code,note\n1,007,\"a;b 'c' \\d\"\n2,8,\n";
+        let out = import(&mut s, d, "my-users.csv", csv, "");
+        assert_eq!(out, "Imported 2 rows into new table my_users.\n");
+        assert!(s.schema().read().unwrap().find("my_users").is_some());
+        assert_eq!(
+            texts(&s.handle("select id + 1 as i, code, note from my_users;")),
+            "i\tcode\tnote\n2\t007\ta;b 'c' \\d\n3\t8\t\n"
+        );
+
+        // Appends to an existing table, whatever the case of its name.
+        let out = import(
+            &mut s,
+            d,
+            "more.json",
+            r#"[{"id":3,"code":"x"}]"#,
+            "MY_USERS",
+        );
+        assert_eq!(out, "Imported 1 row into table my_users.\n");
+
+        let dump = "BEGIN;\ncreate table d(a);\ninsert into d values (';');\nCOMMIT;\n";
+        assert_eq!(
+            import(&mut s, d, "dump.sql", dump, ""),
+            "Ran 4 statements.\n"
+        );
+        assert!(s.schema().read().unwrap().find("d").is_some());
+    }
+
+    #[test]
+    fn failed_import_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut s = session(false);
+        s.format = Format::Tsv;
+        s.handle("create table t(a integer unique);");
+        let out = import(&mut s, d, "t.csv", "a\n1\n1\n", "");
+        assert!(out.contains("UNIQUE"), "{out}");
+        assert_eq!(texts(&s.handle("select count(*) as n from t;")), "n\n0\n");
+        // The table made for a failed import is gone too.
+        s.handle("begin;");
+        assert!(import(&mut s, d, "n.csv", "a\n1\n", "").contains("transaction"));
+        s.handle("rollback;");
+        assert!(s.schema().read().unwrap().find("n").is_none());
+
+        let out = import(&mut s, d, "bad.sql", "select 1; select * from nope;", "");
+        assert!(out.contains("statement 2 of 2"), "{out}");
+        assert!(import(&mut s, d, "x.txt", "", "").contains("unsupported"));
+        assert!(texts(&s.handle("\\import @/no/such.csv")).contains("cannot read"));
+        assert!(texts(&s.handle("\\import")).contains("usage"));
+    }
+
+    #[test]
+    fn safeguard_covers_sql_dumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(false);
+        s.set_safeguard(Some(Safeguard::Confirm));
+        let sql = "create table t(a); delete from t;";
+        let out = import(&mut s, dir.path(), "d.sql", sql, "");
+        assert!(out.contains("safeguard"), "{out}");
+        assert!(s.schema().read().unwrap().find("t").is_none());
     }
 
     fn numbers(status: bool, row_limit: u64) -> Session {
