@@ -77,6 +77,30 @@ pub struct ColumnInfo {
     pub primary_key: bool,
 }
 
+/// One table as `\export` writes it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExportTable {
+    pub name: String,
+    /// The `CREATE TABLE` statement.
+    pub create: String,
+    /// Columns an `INSERT` can write: generated ones are left out.
+    pub columns: Vec<String>,
+    /// `INSERT` needs `OVERRIDING SYSTEM VALUE` (PostgreSQL identity columns).
+    pub overriding: bool,
+}
+
+/// What `\export` needs to know to recreate the current database, or one table.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExportPlan {
+    /// Statements run before the tables are created.
+    pub before: Vec<String>,
+    pub tables: Vec<ExportTable>,
+    /// Statements run after the rows are in: indexes, foreign keys, views.
+    pub after: Vec<String>,
+    /// Objects an export cannot carry, for the user to be told about.
+    pub skipped: Vec<String>,
+}
+
 /// A `CHECK` constraint. `column` is set when the server ties it to one column.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Check {
