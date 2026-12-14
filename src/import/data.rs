@@ -12,7 +12,7 @@ const BATCH_ROWS: usize = 500;
 const BATCH_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Cell {
+pub(crate) enum Cell {
     Null,
     Bool(bool),
     /// A JSON number, digit for digit.
@@ -22,7 +22,7 @@ pub(super) enum Cell {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ColumnType {
+pub(crate) enum ColumnType {
     Integer,
     Real,
     Boolean,
@@ -313,7 +313,7 @@ pub(super) fn parse_json(text: &str) -> Result<Data, String> {
     })
 }
 
-fn quote_ident(server: Server, name: &str) -> String {
+pub(crate) fn quote_ident(server: Server, name: &str) -> String {
     match server {
         Server::MySql => format!("`{}`", name.replace('`', "``")),
         Server::Sqlite | Server::PostgreSql => format!("\"{}\"", name.replace('"', "\"\"")),
@@ -341,7 +341,7 @@ fn quote_text(server: Server, text: &str) -> String {
 
 /// `cell` as a value of a column holding `column` data. In a text column every
 /// value is quoted, so one statement never mixes literal types.
-fn literal(server: Server, column: ColumnType, cell: &Cell) -> String {
+pub(crate) fn literal(server: Server, column: ColumnType, cell: &Cell) -> String {
     match cell {
         Cell::Null => "NULL".into(),
         Cell::Bool(b) => {

@@ -9,6 +9,7 @@ pub mod client;
 pub mod connect;
 pub mod dialect;
 pub mod editor;
+pub mod export;
 pub mod import;
 pub mod paging;
 pub mod paths;
