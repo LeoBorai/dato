@@ -5,8 +5,8 @@ use std::sync::Arc;
 use rusqlite::{Connection, ErrorCode, InterruptHandle, types::ValueRef};
 
 use super::{
-    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, ForeignKey, Interrupt,
-    ResultSet, StatementResult, Value,
+    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, ExportPlan, ExportTable,
+    ForeignKey, Interrupt, ResultSet, StatementResult, Value,
 };
 use crate::sql::split_statements;
 
@@ -305,6 +305,55 @@ impl Client for SqliteClient {
                 })
                 .collect(),
         })
+    }
+
+    fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError> {
+        let mut plan = ExportPlan::default();
+        // Creation order, so a view comes after what it reads.
+        let objects = self.query_set(
+            "SELECT m.type, m.name, m.sql, \
+               (SELECT l.type FROM pragma_table_list l \
+                 WHERE l.schema = 'main' AND l.name = m.name) \
+             FROM sqlite_master m \
+             WHERE m.sql IS NOT NULL AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+               AND (?1 IS NULL OR m.tbl_name = ?1 COLLATE NOCASE) \
+             ORDER BY m.rowid",
+            &[&table],
+        )?;
+        for row in objects.rows {
+            let text = |i: usize| match &row[i] {
+                Value::Text(t) => t.clone(),
+                _ => String::new(),
+            };
+            let (kind, name, sql) = (text(0), text(1), text(2));
+            match (kind.as_str(), text(3).as_str()) {
+                ("table", "virtual") => plan.skipped.push(format!("virtual table {name}")),
+                // Storage of a virtual table, which creates it itself.
+                ("table", "shadow") => {}
+                ("table", _) => {
+                    let columns = self.names(
+                        "SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0 ORDER BY cid",
+                        &[&name],
+                    )?;
+                    plan.tables.push(ExportTable {
+                        name,
+                        create: sql,
+                        columns,
+                        overriding: false,
+                    });
+                }
+                _ => plan.after.push(sql),
+            }
+        }
+        if let Some(t) = table
+            && plan.tables.is_empty()
+        {
+            return Err(ClientError::Unsupported(format!("no such table: {t}")));
+        }
+        // Rows go in table by table, whatever references what.
+        plan.before.push("PRAGMA foreign_keys=OFF".into());
+        plan.after.push("PRAGMA foreign_keys=ON".into());
+        Ok(plan)
     }
 
     fn interrupt_handle(&self) -> Arc<dyn Interrupt> {
