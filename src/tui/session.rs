@@ -10,6 +10,7 @@ use super::interrupt;
 use crate::client::{self as db, Client, ClientError, ConnectOptions, ResultSet, StatementResult};
 pub use crate::client::{Relation, RelationKind};
 use crate::dialect::{Dialect, Qualifier};
+use crate::export;
 use crate::import::{self, Cancel, Dump, FileFormat, ImportError, Progress};
 use crate::paging::{self, ResultPage};
 use crate::render::{Format, render_to_string_with};
@@ -500,6 +501,25 @@ impl Session {
         // Even a failed dump may have changed the schema.
         self.refresh_schema();
         result
+    }
+
+    /// Exports the database, or `table`, to the file at `path`.
+    pub fn export(&mut self, path: &Path, table: Option<&str>) -> Vec<Output> {
+        let Some(client) = self.client.as_deref_mut() else {
+            return vec![Output::Error(NotConnected.to_string())];
+        };
+        let cancel = Cancel::new(client.interrupt_handle());
+        let started = Instant::now();
+        let result = {
+            let _armed = interrupt::arm(cancel.clone());
+            export::run(client, path, table, &cancel, self.progress.as_mut())
+        };
+        self.last_elapsed = Some(started.elapsed());
+        self.progress.clear();
+        match result {
+            Ok(done) => vec![Output::Text(format!("{done}\n"))],
+            Err(e) => vec![Output::Error(e.to_string())],
+        }
     }
 
     /// Runs one complete input and returns what to print, in order.

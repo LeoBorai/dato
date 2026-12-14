@@ -1,4 +1,4 @@
-//! The progress bar of `\import`, redrawn in place on stderr.
+//! The progress bar of `\import` and `\export`, redrawn in place on stderr.
 
 use std::io::{IsTerminal, Write};
 
