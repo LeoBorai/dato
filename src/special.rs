@@ -73,6 +73,13 @@ pub static COMMANDS: &[SpecialCommand] = &[
         run: commands::import,
     },
     SpecialCommand {
+        names: &["\\export"],
+        syntax: "\\export @file [table]",
+        help: "Export to a CSV, JSON, Parquet or SQL dump file.",
+        needs_connection: true,
+        run: commands::export,
+    },
+    SpecialCommand {
         names: &["\\T"],
         syntax: "\\T [format]",
         help: "Set the output format; without argument, show it.",
