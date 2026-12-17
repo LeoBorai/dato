@@ -349,3 +349,134 @@ fn every_table(
         into.display()
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::client::sqlite::SqliteClient;
+    use crate::render::Format;
+    use crate::tui::session::Output;
+    use crate::tui::session::Session;
+
+    const SETUP: &str = "\
+        create table parent(id integer primary key, name text, ok boolean, score real);
+        create table child(id integer primary key autoincrement,
+            parent_id integer references parent(id), data blob,
+            twice integer generated always as (id * 2));
+        create index child_parent on child(parent_id);
+        create view names as select name from parent;
+        create view shouted as select upper(name) as name from names;
+        create trigger t after delete on parent begin delete from child; end;
+        insert into parent values (1, 'a,\"b\"' || char(10) || '\\x;', 1, 2.5),
+            (2, '', 0, null), (3, null, null, 9e999);
+        insert into child(parent_id, data) values (1, x'00ff'), (2, null);";
+
+    const PARENT: &str = "select id, name, quote(name), ok, score from parent order by id;";
+
+    fn session(sql: &str) -> Session {
+        let client = Box::new(SqliteClient::open_memory());
+        let mut s = Session::new(client, Format::Tsv, false);
+        if !sql.is_empty() {
+            run(&mut s, sql);
+        }
+        s
+    }
+
+    fn run(s: &mut Session, input: &str) -> String {
+        s.handle(input)
+            .into_iter()
+            .map(|o| match o {
+                Output::Text(t) => t,
+                Output::Error(e) => panic!("{input}: {e}"),
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    fn fails(s: &mut Session, input: &str) -> String {
+        match s.handle(input).pop() {
+            Some(Output::Error(e)) => e,
+            other => panic!("{input}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sql_dump_recreates_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("all.sql");
+        let mut from = session(SETUP);
+        let done = run(&mut from, &format!("\\export @{}", file.display()));
+        assert!(done.starts_with("Exported 2 tables and 5 rows"), "{done}");
+
+        let mut to = session("");
+        run(&mut to, &format!("\\import @{}", file.display()));
+        for query in [
+            PARENT,
+            "select id, parent_id, quote(data), twice from child;",
+            "select * from shouted order by 1;",
+            "select type, name, sql from sqlite_master order by name;",
+        ] {
+            assert_eq!(run(&mut to, query), run(&mut from, query), "{query}");
+        }
+    }
+
+    #[test]
+    fn data_files_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut from = session(SETUP);
+        run(&mut from, "delete from parent where id = 3;");
+        let schema =
+            "create table parent(id integer primary key, name text, ok boolean, score real);";
+        for ext in ["csv", "json", "parquet"] {
+            let file = dir.path().join(format!("parent.{ext}"));
+            run(&mut from, &format!("\\export @{}", file.display()));
+            let mut to = session(schema);
+            run(&mut to, &format!("\\import @{}", file.display()));
+            assert_eq!(run(&mut to, PARENT), run(&mut from, PARENT), "{ext}");
+        }
+    }
+
+    #[test]
+    fn star_writes_a_file_per_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let mut s = session(SETUP);
+        run(&mut s, &format!("\\export @{}/*.parquet", out.display()));
+        let mut to = session("");
+        for table in ["parent", "child"] {
+            let file = out.join(format!("{table}.parquet"));
+            run(&mut to, &format!("\\import @{}", file.display()));
+        }
+        let query = "select quote(data) from child order by id;";
+        assert_eq!(run(&mut to, query), run(&mut s, query));
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display();
+        let mut s = session(
+            "create table t(a); create table b(x blob); insert into b values (x'01');\
+             insert into t values (null);",
+        );
+        std::fs::write(dir.path().join("t.sql"), "keep").unwrap();
+        for (input, part) in [
+            (format!("\\export @{d}/t.sql"), "already exists"),
+            (format!("\\export @{d}/t.csv"), "NULL in a single column"),
+            (format!("\\export @{d}/b.json"), "binary"),
+            (format!("\\export @{d}/nope.csv"), "no such table"),
+            (format!("\\export @{d}/x.txt"), "unsupported file"),
+            (format!("\\export @{d}/*.sql"), "its own"),
+        ] {
+            let e = fails(&mut s, &input);
+            assert!(e.contains(part), "{input}: {e}");
+        }
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(Path::new(dir.path()).join("t.sql")).unwrap(),
+            "keep"
+        );
+    }
+}

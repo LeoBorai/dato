@@ -396,6 +396,13 @@ mod tests {
         assert!(values(format!("\\import @{base}a.csv")).is_empty());
         assert!(values(format!("\\import @{base}a.csv ")).is_empty());
         assert!(values("\\import ".to_string()).is_empty());
+        let exported = candidates(&SchemaCache::default(), "\\export @", 9).1;
+        assert!(
+            exported
+                .iter()
+                .all(|c| matches!(c.kind, Kind::File | Kind::Folder))
+        );
+        assert!(!exported.is_empty());
     }
     use crate::client::ColumnInfo;
 

@@ -18,7 +18,7 @@ pub enum Expect {
     Databases,
     /// Output format names (after `\\T`).
     Formats,
-    /// Files and folders (the `@` argument of `\\import`).
+    /// Files and folders (the `@` argument of `\\import` and `\\export`).
     Files,
 }
 
@@ -212,8 +212,11 @@ pub fn analyze_with(line: &str, pos: usize, server: Server) -> Context {
         return ctx;
     }
 
-    // `\import @path`: the fragment runs from the `@` to the cursor.
-    if let Some(rest) = line[..pos].trim_start().strip_prefix("\\import")
+    // `\import @path` and `\export @path`: the fragment runs from the `@` to the cursor.
+    let typed = line[..pos].trim_start();
+    if let Some(rest) = typed
+        .strip_prefix("\\import")
+        .or_else(|| typed.strip_prefix("\\export"))
         && rest.starts_with(char::is_whitespace)
     {
         let arg = rest.trim_start();
