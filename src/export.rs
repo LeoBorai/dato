@@ -3,9 +3,6 @@
 //! An SQL dump holds everything. CSV, JSON and Parquet files hold one table each:
 //! `dir/*.csv` writes one file per table into `dir`.
 
-mod parquet;
-mod text;
-
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +12,9 @@ use crate::client::{Client, ExportPlan, ExportTable, ResultSet, StatementResult,
 use crate::import::data::{Cell, ColumnType, literal, quote_ident};
 use crate::import::{self, Cancel, FileFormat, ImportError as Error, Progress};
 use crate::server::Server;
+
+mod parquet;
+mod text;
 
 /// Most rows in one `INSERT`.
 const BATCH_ROWS: usize = 500;
