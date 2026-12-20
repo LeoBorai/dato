@@ -69,6 +69,48 @@ enum Entry {
     Error(String),
 }
 
+/// The style of each character of a line of JSON.
+fn json_styles(line: &[char]) -> Vec<Style> {
+    let key = Style::default().fg(Color::LightBlue);
+    let string = Style::default().fg(Color::Green);
+    let number = Style::default().fg(Color::Yellow);
+    let literal = Style::default().fg(Color::Magenta);
+    let punct = Style::default().fg(Color::DarkGray);
+    let n = line.len();
+    let mut out = vec![Style::default(); n];
+    let mut i = 0;
+    while i < n {
+        let c = line[i];
+        let mut end = i + 1;
+        if c == '"' {
+            while end < n && line[end] != '"' {
+                end += if line[end] == '\\' { 2 } else { 1 };
+            }
+            end = (end + 1).min(n);
+            let next = line[end..].iter().find(|c| **c != ' ');
+            let style = if next == Some(&':') { key } else { string };
+            out[i..end].fill(style);
+        } else if c.is_ascii_digit() || c == '-' {
+            while end < n && (line[end].is_ascii_digit() || ".eE+-".contains(line[end])) {
+                end += 1;
+            }
+            out[i..end].fill(number);
+        } else if c.is_alphabetic() {
+            while end < n && line[end].is_alphabetic() {
+                end += 1;
+            }
+            let word: String = line[i..end].iter().collect();
+            if matches!(word.as_str(), "true" | "false" | "null") {
+                out[i..end].fill(literal);
+            }
+        } else if "{}[],:".contains(c) {
+            out[i] = punct;
+        }
+        i = end;
+    }
+    out
+}
+
 /// A cell opened in a modal, to be read in full.
 struct CellView {
     /// Column name, type and row, for the title.
@@ -876,39 +918,49 @@ impl App {
         v.scroll = v.scroll.min(lines.len().saturating_sub(text_h));
 
         let source: Vec<Vec<char>> = v.text().split('\n').map(|l| l.chars().collect()).collect();
+        let base: Vec<Vec<Style>> = if v.pretty.is_some() {
+            source.iter().map(|l| json_styles(l)).collect()
+        } else {
+            Vec::new()
+        };
         let found = Style::default().bg(Color::Yellow).fg(Color::Black);
         let here = Style::default().bg(Color::Cyan).fg(Color::Black);
-        let shown: Vec<Line> =
-            lines
-                .iter()
-                .skip(v.scroll)
-                .take(text_h)
-                .map(|&(li, a, b)| {
-                    let mut spans: Vec<Span> = Vec::new();
-                    let mut run = String::new();
-                    let mut run_style = Style::default();
-                    for (k, ch) in source[li][a..b].iter().enumerate() {
-                        let at = a + k;
-                        let style =
-                            v.matches
-                                .iter()
-                                .enumerate()
-                                .find(|&(_, &(l, s, e))| l == li && at >= s && at < e)
-                                .map_or(Style::default(), |(m, _)| {
-                                    if m == v.current { here } else { found }
-                                });
-                        if style != run_style && !run.is_empty() {
-                            spans.push(Span::styled(std::mem::take(&mut run), run_style));
-                        }
-                        run_style = style;
-                        run.push(*ch);
+        let shown: Vec<Line> = lines
+            .iter()
+            .skip(v.scroll)
+            .take(text_h)
+            .map(|&(li, a, b)| {
+                let mut spans: Vec<Span> = Vec::new();
+                let mut run = String::new();
+                let mut run_style = Style::default();
+                for (k, ch) in source[li][a..b].iter().enumerate() {
+                    let at = a + k;
+                    let style = v
+                        .matches
+                        .iter()
+                        .enumerate()
+                        .find(|&(_, &(l, s, e))| l == li && at >= s && at < e)
+                        .map_or_else(
+                            || {
+                                base.get(li)
+                                    .and_then(|s| s.get(at))
+                                    .copied()
+                                    .unwrap_or_default()
+                            },
+                            |(m, _)| if m == v.current { here } else { found },
+                        );
+                    if style != run_style && !run.is_empty() {
+                        spans.push(Span::styled(std::mem::take(&mut run), run_style));
                     }
-                    if !run.is_empty() {
-                        spans.push(Span::styled(run, run_style));
-                    }
-                    Line::from(spans)
-                })
-                .collect();
+                    run_style = style;
+                    run.push(*ch);
+                }
+                if !run.is_empty() {
+                    spans.push(Span::styled(run, run_style));
+                }
+                Line::from(spans)
+            })
+            .collect();
         f.render_widget(
             Paragraph::new(shown),
             Rect::new(inner.x, inner.y, inner.width, text_h as u16),
@@ -2193,6 +2245,18 @@ mod tests {
             v.wrapped(4),
             vec![(0, 0, 4), (0, 4, 8), (0, 8, 10), (1, 0, 4), (1, 4, 5)]
         );
+    }
+
+    #[test]
+    fn json_is_colored_by_token() {
+        let line: Vec<char> = "  \"a\": [1, true, \"x\"]".chars().collect();
+        let s = json_styles(&line);
+        let at = |c: usize| s[c].fg;
+        assert_eq!(at(2), Some(Color::LightBlue));
+        assert_eq!(at(7), Some(Color::DarkGray));
+        assert_eq!(at(8), Some(Color::Yellow));
+        assert_eq!(at(11), Some(Color::Magenta));
+        assert_eq!(at(18), Some(Color::Green));
     }
 
     #[test]
