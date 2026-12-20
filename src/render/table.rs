@@ -50,12 +50,17 @@ fn value_style(v: &Value, meta: Option<&ColumnMeta>) -> Option<Style> {
     if matches!(v, Value::Null) {
         return Some(Style::new().italic().fg(Color::DarkGray));
     }
-    if v.is_numeric() && meta.is_none_or(|m| !m.primary_key && !m.boolean) {
+    if v.is_numeric()
+        && meta.is_none_or(|m| !m.primary_key && m.foreign_key.is_none() && !m.boolean)
+    {
         return Some(Style::new().fg(Color::Magenta));
     }
     let m = meta?;
     if m.primary_key {
         Some(Style::new().fg(Color::Fixed(214)))
+    } else if m.foreign_key.is_some() {
+        // As the `FK` in the header.
+        Some(Style::new().fg(Color::Cyan))
     } else if m.boolean {
         Some(Style::new().fg(Color::Yellow))
     } else {
@@ -580,6 +585,38 @@ mod tests {
         let r = rs("c", vec![Value::Text(long.clone())]);
         let s = render_to_string(&r, Format::Ascii);
         assert!(s.contains(&long) && !s.contains('…'), "{s}");
+    }
+
+    #[test]
+    fn key_values_take_the_color_of_their_header_mark() {
+        use crate::client::{ColumnMeta, ForeignKey};
+        use nu_ansi_term::{Color, Style};
+        let fk = ForeignKey {
+            column: "user_id".into(),
+            ref_table: "users".into(),
+            ref_column: "id".into(),
+        };
+        let pk = ColumnMeta {
+            primary_key: true,
+            ..Default::default()
+        };
+        let fkm = ColumnMeta {
+            foreign_key: Some(fk),
+            ..Default::default()
+        };
+        let v = Value::Integer(1);
+        assert_eq!(
+            super::value_style(&v, Some(&pk)),
+            Some(Style::new().fg(Color::Fixed(214)))
+        );
+        assert_eq!(
+            super::value_style(&v, Some(&fkm)),
+            Some(Style::new().fg(Color::Cyan))
+        );
+        assert_eq!(
+            super::value_style(&v, None),
+            Some(Style::new().fg(Color::Magenta))
+        );
     }
 
     #[test]
