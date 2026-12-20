@@ -70,6 +70,12 @@ pub trait Client: Send {
     /// How to recreate every table and view of the current database, or only
     /// `table`. Fails when `table` is not a table.
     fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError>;
+    /// Starts a read-only transaction that sees one snapshot, which `\export` reads
+    /// through: nothing can be written by it, and writes by others stay out of it.
+    /// Fails, changing nothing, when a transaction is already open.
+    fn begin_read_only(&mut self) -> Result<(), ClientError>;
+    /// Ends the transaction of [`Client::begin_read_only`], whatever came of it.
+    fn end_read_only(&mut self);
     fn interrupt_handle(&self) -> Arc<dyn Interrupt>;
     /// Identifies the connection in the prompt. Read on every prompt, so it may
     /// change during the session (e.g. after MySQL `USE`).

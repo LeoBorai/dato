@@ -173,8 +173,9 @@ MySQL and PostgreSQL would commit it.
   table, and JSON cannot hold an empty table.
 - CSV, JSON and Parquet keep rows, not the schema. To keep column types, import into a
   table that already exists, or use an SQL dump.
-- Tables are read one after another, not as one snapshot: avoid writes during an export.
-  Each table is read into memory.
+- Export reads through one read-only transaction: it cannot write to the database, and
+  every table comes from the same snapshot. It refuses to start while a transaction is
+  open. Each table is read into memory.
 
 ## Output formats
 

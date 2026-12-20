@@ -24,6 +24,9 @@ mod value;
 /// `ER_QUERY_INTERRUPTED`: the statement was stopped by `KILL QUERY`.
 const QUERY_INTERRUPTED: u16 = 1317;
 
+/// `ER_CANT_CHANGE_TX_CHARACTERISTICS`: a transaction is running.
+const TRANSACTION_IN_PROGRESS: u16 = 1568;
+
 /// Schemas that hold server metadata, left out of `db.` completion.
 const SYSTEM_SCHEMAS: &str = "'information_schema','mysql','performance_schema','sys'";
 
@@ -528,6 +531,27 @@ impl Client for MySqlClient {
             Params::Empty,
         )?;
         Ok(rs.rows.iter().map(|r| (text(&r[0]), text(&r[1]))).collect())
+    }
+
+    fn begin_read_only(&mut self) -> Result<(), ClientError> {
+        // `START TRANSACTION` would commit the one that is open, so ask first:
+        // the server refuses to change the characteristics of a running one.
+        match self.conn.query_drop("SET TRANSACTION READ ONLY") {
+            Ok(()) => {}
+            Err(mysql::Error::MySqlError(e)) if e.code == TRANSACTION_IN_PROGRESS => {
+                return Err(ClientError::Unsupported(
+                    "a transaction is open: commit or roll it back first".into(),
+                ));
+            }
+            Err(e) => return Err(err(e)),
+        }
+        self.conn
+            .query_drop("START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT")
+            .map_err(err)
+    }
+
+    fn end_read_only(&mut self) {
+        let _ = self.conn.query_drop("ROLLBACK");
     }
 
     fn interrupt_handle(&self) -> Arc<dyn Interrupt> {

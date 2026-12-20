@@ -401,3 +401,40 @@ mod export {
         assert!(run(&mut from, "select @@foreign_key_checks;").contains('1'));
     }
 }
+
+#[test]
+fn export_transaction_is_read_only_and_one_snapshot() {
+    let Some(opts) = fresh_db("readonly") else {
+        return;
+    };
+    let open = || client::open(&ConnectOptions::MySql(opts.clone())).unwrap();
+    let (mut c, mut other) = (open(), open());
+    c.execute("create table t(a int); insert into t values (1);")
+        .unwrap();
+    let count = |c: &mut Box<dyn Client>| {
+        let r = c.execute("select count(*) from t").unwrap();
+        rows(&r[0])[0][0].clone()
+    };
+
+    c.begin_read_only().unwrap();
+    assert_eq!(count(&mut c), Value::Integer(1));
+    let e = c.execute("insert into t values (2)").unwrap_err();
+    assert!(e.to_string().to_lowercase().contains("read only"), "{e}");
+    // What others commit meanwhile stays out of it.
+    other.execute("insert into t values (3)").unwrap();
+    assert_eq!(count(&mut c), Value::Integer(1));
+    c.end_read_only();
+
+    // Back to a normal session that sees and writes.
+    assert_eq!(count(&mut c), Value::Integer(2));
+    c.execute("insert into t values (4)").unwrap();
+
+    // An open transaction is refused, and left open.
+    c.execute("start transaction; insert into t values (5);")
+        .unwrap();
+    let e = c.begin_read_only().unwrap_err();
+    assert!(e.to_string().contains("transaction is open"), "{e}");
+    assert_eq!(count(&mut c), Value::Integer(4));
+    c.execute("rollback").unwrap();
+    assert_eq!(count(&mut c), Value::Integer(3));
+}

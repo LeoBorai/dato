@@ -796,6 +796,32 @@ impl Client for PsqlClient {
             .collect())
     }
 
+    fn begin_read_only(&mut self) -> Result<(), ClientError> {
+        // Both timestamps are the start of the transaction block's first statement,
+        // so they differ from the second statement of a block on. A simple query
+        // is one message: the extended protocol would split it in two.
+        let fresh = self
+            .client
+            .simple_query("SELECT (transaction_timestamp() = statement_timestamp())::text")
+            .map_err(|e| convert_err(e, Vec::new()))?;
+        let fresh = fresh
+            .iter()
+            .any(|m| matches!(m, SimpleQueryMessage::Row(r) if r.get(0) == Some("true")));
+        if !fresh {
+            return Err(ClientError::Unsupported(
+                "a transaction is open: commit or roll it back first".into(),
+            ));
+        }
+        self.client
+            .simple_query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .map_err(|e| convert_err(e, Vec::new()))?;
+        Ok(())
+    }
+
+    fn end_read_only(&mut self) {
+        let _ = self.client.simple_query("ROLLBACK");
+    }
+
     fn interrupt_handle(&self) -> Arc<dyn Interrupt> {
         Arc::new(PsqlInterrupt {
             token: self.client.cancel_token(),

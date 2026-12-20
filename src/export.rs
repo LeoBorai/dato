@@ -46,6 +46,22 @@ pub fn run(
             "`*` writes every table to its own CSV, JSON or Parquet file",
         ));
     }
+    // Everything below reads one snapshot, and cannot write to the database.
+    client.begin_read_only()?;
+    let result = write(client, path, format, table, each, cancel, progress);
+    client.end_read_only();
+    result
+}
+
+fn write(
+    client: &mut dyn Client,
+    path: &Path,
+    format: FileFormat,
+    table: Option<&str>,
+    each: bool,
+    cancel: &Cancel,
+    progress: &mut dyn Progress,
+) -> Result<String, Error> {
     // A data file without a table named is named after its table, as on import.
     let table = match table {
         Some(t) => Some(t.to_string()),
@@ -460,6 +476,29 @@ mod tests {
         // No transaction is left open.
         run(&mut to, "begin;");
         run(&mut to, "rollback;");
+    }
+
+    #[test]
+    fn export_refuses_an_open_transaction_and_ends_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("all.sql");
+        let mut s = session("create table t(a integer);");
+        run(&mut s, "begin; insert into t values (1);");
+        let e = fails(&mut s, &format!("\\export @{}", file.display()));
+        assert!(e.contains("transaction is open"), "{e}");
+        assert!(!file.exists());
+        // The user's transaction is still theirs to end.
+        run(&mut s, "rollback;");
+        assert_eq!(run(&mut s, "select count(*) as n from t;"), "n\n0\n");
+
+        // A failed export, and a good one, leave the session as they found it.
+        fails(
+            &mut s,
+            &format!("\\export @{}/nope/t.csv", dir.path().display()),
+        );
+        run(&mut s, &format!("\\export @{}", file.display()));
+        run(&mut s, "begin; insert into t values (2); commit;");
+        assert_eq!(run(&mut s, "select count(*) as n from t;"), "n\n1\n");
     }
 
     #[test]
