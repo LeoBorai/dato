@@ -24,10 +24,10 @@ jobs:
 
       - name: Compare
         run: |
-          cargo_version="$(awk '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^version/{gsub(/.*= *"|".*/,""); print; exit}' crates/dato/Cargo.toml)"
+          cargo_version="$(awk '/^\[workspace\.package\]/{p=1;next} /^\[/{p=0} p && /^version/{gsub(/.*= *"|".*/,""); print; exit}' Cargo.toml)"
           tag_version="${GITHUB_REF_NAME#v}"
           if [[ -z "$cargo_version" || "$tag_version" != "$cargo_version" ]]; then
-            echo "::error::tag '$GITHUB_REF_NAME' does not match the crates/dato/Cargo.toml version '$cargo_version'"
+            echo "::error::tag '$GITHUB_REF_NAME' does not match the Cargo.toml workspace version '$cargo_version'"
             exit 1
           fi
 
