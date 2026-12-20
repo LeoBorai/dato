@@ -80,6 +80,11 @@ impl ConsolePanel {
         }
     }
 
+    /// Scrolls the history by `lines`, up when positive.
+    pub fn scroll_by(&mut self, lines: isize) {
+        self.scroll = self.scroll.saturating_add_signed(lines);
+    }
+
     fn page(&self) -> usize {
         self.area.height.saturating_sub(3).max(1) as usize
     }

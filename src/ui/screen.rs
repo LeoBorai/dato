@@ -22,7 +22,7 @@ pub struct Screen {
 fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
-    // Clicks (with SGR coordinates); the wheel is reported but ignored. Tracking every pointer
+    // Clicks (with SGR coordinates); the wheel scrolls the console. Tracking every pointer
     // move would flood the shell with events it has no use for.
     print!("\x1b[?1000h\x1b[?1006h");
     // Where the terminal can tell Cmd+C from Ctrl+C, it says so.

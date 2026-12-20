@@ -6,8 +6,9 @@ use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::ui::atoms::Panel;
 
-/// Share of the body the top row takes, in percent, while typing.
-const TOP_SHARE: u16 = 30;
+/// Share of the body the top row takes, in percent, while the editor or the
+/// console is focused.
+const TOP_SHARE: u16 = 80;
 /// And while the results are focused, which gives them 80%.
 const TOP_SHARE_RESULTS: u16 = 20;
 /// Width of the panel that has the focus, in percent of the top row; with the
@@ -83,6 +84,18 @@ mod tests {
         let a = shell_layout(screen, Panel::Results, false);
         assert_eq!(a.editor.width, a.console.unwrap().width);
         assert!(a.results.unwrap().height > a.editor.height);
+    }
+
+    #[test]
+    fn the_focused_row_takes_most_of_the_body() {
+        let screen = Rect::new(0, 0, 100, 40);
+        for focus in [Panel::Editor, Panel::Console] {
+            let a = shell_layout(screen, focus, false);
+            assert!(a.editor.height > a.results.unwrap().height);
+            assert_eq!(a.editor.height, 30);
+        }
+        let a = shell_layout(screen, Panel::Results, false);
+        assert_eq!(a.results.unwrap().height, 31);
     }
 
     #[test]

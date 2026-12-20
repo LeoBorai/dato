@@ -119,6 +119,17 @@ impl ShellPage {
                     self.click(Position::new(m.column, m.row));
                     false
                 }
+                Event::Mouse(m)
+                    if matches!(
+                        m.kind,
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    ) && self.cell.is_none()
+                        && self.console.area.contains(Position::new(m.column, m.row)) =>
+                {
+                    let up = m.kind == MouseEventKind::ScrollUp;
+                    self.console.scroll_by(if up { 3 } else { -3 });
+                    false
+                }
                 _ => false,
             };
             if quit {
