@@ -232,7 +232,12 @@ pretty-printed, and Tab switches to the raw text; `/` finds text (`n` / `N` for 
 match), `c` copies the cell, Esc closes. `c` or `y` in the table copies the selected row as JSON, and so does Cmd+C
 in terminals that report it (kitty, WezTerm, Ghostty, iTerm2 with CSI u). `C` copies every row,
 through the terminal's clipboard support (OSC 52) and the system clipboard tool when one is
-installed. Ctrl+Left / Ctrl+Right (⌥+← / ⌥+→ on macOS, like the history keys) turn the pages of a limited result; one request runs at a time,
+installed. `f` filters the table behind the result by the selected cell: a modal shows the
+`SELECT <same fields> FROM <same table> WHERE <column> = <value>` about to run, with the value
+(the cell's, as a SQL literal) as text to edit; the arrows switch between Yes and No, Enter confirms
+and Esc cancels. `F` runs the same statement at once, with the cell's value. It works on results of a
+single-table `SELECT … FROM table` (any `WHERE`, `ORDER BY` or `LIMIT` of the original is replaced);
+a NULL compares with `IS NULL`, and binary values cannot be filtered by. Ctrl+Left / Ctrl+Right (⌥+← / ⌥+→ on macOS, like the history keys) turn the pages of a limited result; one request runs at a time,
 and keys typed while a page loads are dropped. With the results focused (Esc), arrows or
 `h`/`j`/`k`/`l` scroll, `g`/`G` jump to the top or bottom, `w` switches wrapping off and
 on, and `[` / `]` show the previous or next result. `\last [n]` shows the n-th newest

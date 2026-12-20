@@ -72,6 +72,9 @@ pub enum ResultsKey {
     Open(Box<CellModal>),
     /// Say something in the footer.
     Notice(String),
+    /// Filter the table by the selected cell: `true` runs the filter at once,
+    /// `false` asks first.
+    Filter(bool),
 }
 
 #[derive(Default)]
@@ -297,6 +300,14 @@ impl ResultsPanel {
         }
     }
 
+    /// The statement behind the shown result, its rows, and the selected row
+    /// and column.
+    pub fn selected(&self) -> Option<(&str, &ResultSet, usize, usize)> {
+        let (set, row) = (self.current_set()?, self.hover?);
+        let col = self.cell.min(set.columns.len().saturating_sub(1));
+        Some((self.groups.get(self.shown)?.sql.as_str(), set, row, col))
+    }
+
     /// The selected cell, opened.
     fn open_cell(&self) -> Option<CellModal> {
         let (set, row) = (self.current_set()?, self.hover?);
@@ -355,6 +366,9 @@ impl ResultsPanel {
             }
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
+            KeyCode::Char(c @ ('f' | 'F')) if self.has_rows() && self.hover.is_some() => {
+                return ResultsKey::Filter(c == 'F');
+            }
             KeyCode::Char('c' | 'y') => return ResultsKey::Notice(self.copy_json(false)),
             KeyCode::Char('C' | 'Y') => return ResultsKey::Notice(self.copy_json(true)),
             KeyCode::Left | KeyCode::Char('h') if self.has_rows() => self.move_cell(-1),
@@ -384,11 +398,19 @@ impl ResultsPanel {
         let mut title = " [2] Results".to_string();
         if !self.groups.is_empty() {
             title += &format!(" {}/{}", self.shown + 1, self.groups.len());
-            let sql = self.groups[self.shown].sql.lines().next().unwrap_or("");
+            let sql = self.groups[self.shown]
+                .sql
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             let room = (area.width as usize).saturating_sub(title.len() + 30);
             if !sql.is_empty() && room > 8 {
                 let cut: String = sql.chars().take(room).collect();
-                let dots = if cut.len() < sql.len() { "…" } else { "" };
+                let dots = if cut.chars().count() < sql.chars().count() {
+                    "…"
+                } else {
+                    ""
+                };
                 title += &format!(" · {cut}{dots}");
             }
         }

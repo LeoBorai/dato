@@ -22,8 +22,8 @@ use crate::tui::{self, interrupt};
 use crate::ui::atoms::{InputHistory, Panel, ansi, browser};
 use crate::ui::molecules::{Edit, Scope};
 use crate::ui::organisms::{
-    CellKey, CellModal, ConsoleKey, ConsolePanel, EditorPanel, Entry, REPO_URL, ResultsKey,
-    ResultsPanel, StatusBar, draw_quit_dialog, is_boxed_table,
+    CellKey, CellModal, ConsoleKey, ConsolePanel, EditorPanel, Entry, FilterKey, FilterModal,
+    REPO_URL, ResultsKey, ResultsPanel, StatusBar, draw_quit_dialog, is_boxed_table,
 };
 use crate::ui::screen::{Screen, leave};
 use crate::ui::templates::shell_layout;
@@ -64,6 +64,8 @@ struct ShellPage {
     console: ConsolePanel,
     /// A cell opened to be read in full.
     cell: Option<CellModal>,
+    /// A filter by a cell, waiting to be confirmed.
+    filter: Option<FilterModal>,
     focus: Panel,
     running: bool,
     /// The editor takes the whole screen.
@@ -90,6 +92,7 @@ impl ShellPage {
             editor: EditorPanel::new(statements),
             console: ConsolePanel::new(commands),
             cell: None,
+            filter: None,
             focus: Panel::Editor,
             running: false,
             fullscreen: false,
@@ -125,7 +128,8 @@ impl ShellPage {
                 Event::Mouse(m)
                     if m.kind == MouseEventKind::Drag(MouseButton::Left)
                         && self.focus == Panel::Editor
-                        && self.cell.is_none() =>
+                        && self.cell.is_none()
+                        && self.filter.is_none() =>
                 {
                     if let Some(at) = self.editor.offset_at(Position::new(m.column, m.row)) {
                         self.editor.editor.buffer.move_to(at, true);
@@ -138,6 +142,7 @@ impl ShellPage {
                         m.kind,
                         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                     ) && self.cell.is_none()
+                        && self.filter.is_none()
                         && self.console.area.contains(Position::new(m.column, m.row)) =>
                 {
                     let up = m.kind == MouseEventKind::ScrollUp;
@@ -159,7 +164,7 @@ impl ShellPage {
 
     /// A left click: focuses the panel under it, and selects the row there.
     fn click(&mut self, at: Position) {
-        if self.cell.is_some() {
+        if self.cell.is_some() || self.filter.is_some() {
             return;
         }
         if self.link.contains(at) {
@@ -212,7 +217,11 @@ impl ShellPage {
         }
         self.link = StatusBar {
             notice: self.notice.as_deref(),
-            cell_hint: self.cell.as_ref().map(CellModal::hint),
+            cell_hint: self
+                .cell
+                .as_ref()
+                .map(CellModal::hint)
+                .or_else(|| self.filter.as_ref().map(|f| f.hint().to_string())),
             running: self.running,
             focus: self.focus,
             wrapped: self.results.wrapped,
@@ -220,6 +229,9 @@ impl ShellPage {
         .draw(f, areas.footer);
         if let Some(cell) = &mut self.cell {
             cell.draw(f);
+        }
+        if let Some(filter) = &self.filter {
+            filter.draw(f);
         }
         if self.confirm_quit {
             draw_quit_dialog(f);
@@ -253,6 +265,19 @@ impl ShellPage {
                 }
                 KeyCode::Esc | KeyCode::Char('n' | 'N') => self.confirm_quit = false,
                 _ => {}
+            }
+            return false;
+        }
+        if let Some(filter) = self.filter.as_mut()
+            && !ctrl_c
+        {
+            match filter.on_key(key) {
+                FilterKey::Keep => {}
+                FilterKey::Cancel => self.filter = None,
+                FilterKey::Run(sql) => {
+                    self.filter = None;
+                    return self.run_text(screen, sql, false, false);
+                }
             }
             return false;
         }
@@ -346,6 +371,26 @@ impl ShellPage {
             ResultsKey::Turn(next) => self.turn(screen, next),
             ResultsKey::Open(cell) => self.cell = Some(*cell),
             ResultsKey::Notice(text) => self.notice = Some(text),
+            ResultsKey::Filter(now) => return self.filter_by_cell(screen, now),
+        }
+        false
+    }
+
+    /// Filters the table behind the shown result by the selected cell: runs
+    /// the statement at once, or asks first.
+    fn filter_by_cell(&mut self, screen: &mut Screen, now: bool) -> bool {
+        let server = self.server();
+        let built = self
+            .results
+            .selected()
+            .map(|(sql, set, row, col)| FilterModal::new(server, sql, set, row, col));
+        match built {
+            None => {}
+            Some(Err(why)) => self.notice = Some(why),
+            Some(Ok(modal)) if now => {
+                return self.run_text(screen, modal.statement(), false, false);
+            }
+            Some(Ok(modal)) => self.filter = Some(modal),
         }
         false
     }

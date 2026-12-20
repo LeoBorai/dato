@@ -327,7 +327,7 @@ pub(crate) fn quote_ident(server: Server, name: &str) -> String {
 
 /// A string literal that reads the same whatever the server's backslash
 /// settings are.
-fn quote_text(server: Server, text: &str) -> String {
+pub(crate) fn quote_text(server: Server, text: &str) -> String {
     let plain = || format!("'{}'", text.replace('\'', "''"));
     if !text.contains('\\') {
         return plain();
