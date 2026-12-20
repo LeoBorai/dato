@@ -202,7 +202,7 @@ The shell has three numbered panels: **[1]** the command/query editor, **[2]** t
 | Ctrl-X | Clear the query |
 | Ctrl-C | Cancel a running query; otherwise ask to close and disconnect (Enter), press again to force quit |
 | Ctrl-D | Delete the current line |
-| PageUp / PageDown, mouse wheel | Scroll the results |
+| PageUp / PageDown | Scroll the results |
 | Esc | Focus the results |
 
 The logs panel (3) sits beside the editor, taking 30% of its row, and lists the statements run in
@@ -216,7 +216,7 @@ Ctrl-F) turns the query panel into a full-screen modal, and running a statement 
 Tables scroll sideways when wider than the panel, and `w` wraps them to its width. They are compact (no frame around them and no lines between rows) and
 the header stays in place while the rows scroll. Column types are printed under the names in muted italics. With the results focused and the
 default table format, Up/Down highlight a row (clicking a row does the same; the mouse is not
-tracked otherwise, and the wheel scrolls); `c` or `y` copies that row as JSON, and so does Cmd+C
+tracked otherwise, and the wheel does nothing); `c` or `y` copies that row as JSON, and so does Cmd+C
 in terminals that report it (kitty, WezTerm, Ghostty, iTerm2 with CSI u). `C` copies every row,
 through the terminal's clipboard support (OSC 52) and the system clipboard tool when one is
 installed. Ctrl+Left / Ctrl+Right turn the pages of a limited result; one request runs at a time,

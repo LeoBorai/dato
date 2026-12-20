@@ -44,8 +44,6 @@ const EDITOR_SHARE: u16 = 30;
 const EDITOR_SHARE_RESULTS: u16 = 20;
 /// Most suggestions shown at once.
 const MENU_ROWS: usize = 10;
-/// Lines moved by the mouse wheel.
-const WHEEL: usize = 3;
 /// Cells moved by Left/Right in the results pane.
 const H_STEP: usize = 8;
 
@@ -165,7 +163,7 @@ struct Screen {
 fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
-    // Clicks and the wheel only (with SGR coordinates). Tracking every pointer
+    // Clicks (with SGR coordinates); the wheel is reported but ignored. Tracking every pointer
     // move would flood the shell with events it has no use for.
     print!("\x1b[?1000h\x1b[?1006h");
     // Where the terminal can tell Cmd+C from Ctrl+C, it says so.
@@ -356,40 +354,34 @@ impl App {
                     self.menu = None;
                     false
                 }
-                Event::Mouse(m) => {
-                    match m.kind {
-                        MouseEventKind::Down(MouseButton::Left) => {
-                            let at = Position::new(m.column, m.row);
-                            if self.logs_area.contains(at) {
-                                self.focus = Focus::Logs;
-                                self.menu = None;
-                                let k = (m.row.saturating_sub(self.logs_area.y + 1)) as usize
-                                    + self.log_top;
-                                if k < self.logs.len() {
-                                    self.log_sel = k;
-                                }
-                            } else if self.editor_area.contains(at) {
-                                self.focus = Focus::Editor;
-                            } else if self.results_area.contains(at) {
-                                self.focus = Focus::Results;
-                                self.menu = None;
-                                if let Some(row) = self.row_under(m.row) {
-                                    self.select_row(row as isize);
-                                }
-                            }
-                        }
-                        MouseEventKind::ScrollUp => self.scroll_by(-(WHEEL as isize)),
-                        MouseEventKind::ScrollDown => self.scroll_by(WHEEL as isize),
-                        MouseEventKind::ScrollLeft => self.scroll_left(-(H_STEP as isize)),
-                        MouseEventKind::ScrollRight => self.scroll_left(H_STEP as isize),
-                        _ => {}
-                    }
+                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    self.click(Position::new(m.column, m.row));
                     false
                 }
                 _ => false,
             };
             if quit {
                 return Ok(());
+            }
+        }
+    }
+
+    /// A left click: focuses the panel under it, and selects the row or log there.
+    fn click(&mut self, at: Position) {
+        if self.logs_area.contains(at) {
+            self.focus = Focus::Logs;
+            self.menu = None;
+            let k = (at.y.saturating_sub(self.logs_area.y + 1)) as usize + self.log_top;
+            if k < self.logs.len() {
+                self.log_sel = k;
+            }
+        } else if self.editor_area.contains(at) {
+            self.focus = Focus::Editor;
+        } else if self.results_area.contains(at) {
+            self.focus = Focus::Results;
+            self.menu = None;
+            if let Some(row) = self.row_under(at.y) {
+                self.select_row(row as isize);
             }
         }
     }
