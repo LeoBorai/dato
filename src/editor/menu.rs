@@ -1,59 +1,75 @@
-//! The completion menu: reedline's `IdeMenu`, but silent when nothing matches.
+//! The completion menu: reedline's `ColumnarMenu`, but silent when nothing matches.
 //!
 //! The menu opens as the user types, so most keystrokes will have no
-//! suggestions. `IdeMenu` would draw "NO RECORDS FOUND" each time.
+//! suggestions. `ColumnarMenu` would draw "NO RECORDS FOUND" each time.
 
-use reedline::{Completer, Editor, IdeMenu, Menu, MenuEvent, MenuSettings, Painter, Suggestion};
+use reedline::{
+    ColumnarMenu, Completer, Editor, Menu, MenuEvent, MenuSettings, Painter, Suggestion,
+};
 
-pub struct QuietMenu(IdeMenu);
+pub struct QuietMenu {
+    inner: ColumnarMenu,
+    /// The cursor sits above more lines. Reedline erases everything under the
+    /// cursor row to draw a menu, so the menu stays hidden to keep that text.
+    covers_text: bool,
+}
 
 impl QuietMenu {
-    pub fn new(inner: IdeMenu) -> Self {
-        Self(inner)
+    pub fn new(inner: ColumnarMenu) -> Self {
+        Self {
+            inner,
+            covers_text: false,
+        }
     }
 
     fn empty(&self) -> bool {
-        self.0.get_values().is_empty()
+        self.covers_text || self.inner.get_values().is_empty()
+    }
+
+    fn track(&mut self, editor: &Editor) {
+        let buffer = editor.get_buffer();
+        let at = editor.line_buffer().insertion_point().min(buffer.len());
+        self.covers_text = buffer[at..].contains('\n');
     }
 }
 
 impl Menu for QuietMenu {
     fn settings(&self) -> &MenuSettings {
-        self.0.settings()
+        self.inner.settings()
     }
 
     /// Without suggestions the menu draws nothing, so it must not take over
     /// the prompt indicator either.
     fn is_visible(&self) -> bool {
-        self.0.is_visible() && !self.empty()
+        self.inner.is_visible() && !self.empty()
     }
 
     fn is_active(&self) -> bool {
-        self.0.is_active()
+        self.inner.is_active() && !self.covers_text
     }
 
     fn set_active(&mut self, active: bool) {
-        self.0.set_active(active);
+        self.inner.set_active(active);
     }
 
     fn clear_input(&mut self) {
-        self.0.clear_input();
+        self.inner.clear_input();
     }
 
     fn on_activate(&mut self) {
-        self.0.on_activate();
+        self.inner.on_activate();
     }
 
     fn on_deactivate(&mut self) {
-        self.0.on_deactivate();
+        self.inner.on_deactivate();
     }
 
     fn menu_event(&mut self, event: MenuEvent) {
-        self.0.menu_event(event);
+        self.inner.menu_event(event);
     }
 
     fn can_quick_complete(&self) -> bool {
-        self.0.can_quick_complete()
+        self.inner.can_quick_complete()
     }
 
     fn can_partially_complete(
@@ -62,16 +78,18 @@ impl Menu for QuietMenu {
         editor: &mut Editor,
         completer: &mut dyn Completer,
     ) -> bool {
-        self.0
+        self.track(editor);
+        self.inner
             .can_partially_complete(values_updated, editor, completer)
     }
 
     fn update_values(&mut self, editor: &mut Editor, completer: &mut dyn Completer) {
-        self.0.update_values(editor, completer);
+        self.track(editor);
+        self.inner.update_values(editor, completer);
     }
 
     fn reset_position(&mut self) {
-        self.0.reset_position();
+        self.inner.reset_position();
     }
 
     fn update_working_details(
@@ -80,18 +98,20 @@ impl Menu for QuietMenu {
         completer: &mut dyn Completer,
         painter: &Painter,
     ) {
-        self.0.update_working_details(editor, completer, painter);
+        self.track(editor);
+        self.inner
+            .update_working_details(editor, completer, painter);
     }
 
     fn replace_in_buffer(&self, editor: &mut Editor) {
-        self.0.replace_in_buffer(editor);
+        self.inner.replace_in_buffer(editor);
     }
 
     fn menu_required_lines(&self, terminal_columns: u16) -> u16 {
         if self.empty() {
             0
         } else {
-            self.0.menu_required_lines(terminal_columns)
+            self.inner.menu_required_lines(terminal_columns)
         }
     }
 
@@ -99,28 +119,32 @@ impl Menu for QuietMenu {
         if self.empty() {
             String::new()
         } else {
-            self.0.menu_string(available_lines, use_ansi_coloring)
+            self.inner.menu_string(available_lines, use_ansi_coloring)
         }
     }
 
     fn min_rows(&self) -> u16 {
-        if self.empty() { 0 } else { self.0.min_rows() }
+        if self.empty() {
+            0
+        } else {
+            self.inner.min_rows()
+        }
     }
 
     fn get_values(&self) -> &[Suggestion] {
-        self.0.get_values()
+        self.inner.get_values()
     }
 
     fn results_are_provisional(&self) -> bool {
-        self.0.results_are_provisional()
+        self.inner.results_are_provisional()
     }
 
     fn is_awaiting_first_answer(&self) -> bool {
-        self.0.is_awaiting_first_answer()
+        self.inner.is_awaiting_first_answer()
     }
 
     fn set_cursor_pos(&mut self, pos: (u16, u16)) {
-        self.0.set_cursor_pos(pos);
+        self.inner.set_cursor_pos(pos);
     }
 
     fn selection_at(
@@ -130,11 +154,11 @@ impl Menu for QuietMenu {
         terminal_columns: u16,
         available_lines: u16,
     ) -> Option<usize> {
-        self.0
+        self.inner
             .selection_at(column, menu_row, terminal_columns, available_lines)
     }
 
     fn set_selection(&mut self, index: usize) {
-        self.0.set_selection(index);
+        self.inner.set_selection(index);
     }
 }

@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
 use reedline::{
-    EditCommand, Emacs, IdeMenu, KeyCode, KeyModifiers, MenuBuilder, Reedline, ReedlineEvent,
+    ColumnarMenu, EditCommand, Emacs, KeyCode, KeyModifiers, MenuBuilder, Reedline, ReedlineEvent,
     ReedlineMenu, default_emacs_keybindings,
 };
 
@@ -105,11 +105,9 @@ pub fn build(schema: Arc<RwLock<SchemaCache>>, dialect: Arc<RwLock<Server>>) -> 
     let mut editor = Reedline::create()
         .with_completer(Box::new(completer))
         .with_menu(ReedlineMenu::EngineCompleter(Box::new(QuietMenu::new(
-            IdeMenu::default()
+            ColumnarMenu::default()
                 .with_name(MENU)
-                .with_marker(MENU_INDICATOR)
-                .with_default_border()
-                .with_word_chars("_$"),
+                .with_marker(MENU_INDICATOR),
         ))))
         .with_highlighter(Box::new(SqlHighlighter::new(Arc::clone(&dialect))))
         .with_validator(Box::new(SqlValidator::new(dialect)))
