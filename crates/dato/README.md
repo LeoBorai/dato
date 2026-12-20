@@ -204,6 +204,7 @@ console completes commands and their arguments (formats, files, databases).
 | Ctrl+Up / Ctrl+Down (⌥+↑ / ⌥+↓ on macOS, where Ctrl+arrows belong to Mission Control) | Earlier / later statements from the history (Up/Down in the console) |
 | Tab | Complete keywords, schemas, tables, columns and commands |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
+| Shift+arrows, Shift+Home/End, Ctrl+Shift+←/→ (word), Alt+A (all), drag with the mouse | Select text. Alt+Enter / F5 then runs only the selection; typing or Backspace replaces or removes it; Esc drops it |
 | Ctrl-J | New line (same as Enter) |
 | Ctrl-O, or end the input with `\e` | Edit in `$VISUAL` / `$EDITOR` (default `vi`) |
 | F2, Ctrl-F | Panel 1 full screen, and back |

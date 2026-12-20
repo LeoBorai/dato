@@ -121,6 +121,18 @@ impl ShellPage {
                     self.click(Position::new(m.column, m.row));
                     false
                 }
+                // Dragging over the query selects it.
+                Event::Mouse(m)
+                    if m.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && self.focus == Panel::Editor
+                        && self.cell.is_none() =>
+                {
+                    if let Some(at) = self.editor.offset_at(Position::new(m.column, m.row)) {
+                        self.editor.editor.buffer.move_to(at, true);
+                        self.editor.editor.menu = None;
+                    }
+                    false
+                }
                 Event::Mouse(m)
                     if matches!(
                         m.kind,
@@ -157,6 +169,11 @@ impl ShellPage {
             self.close_menus();
         } else if self.editor.area.contains(at) {
             self.focus = Panel::Editor;
+            // A click puts the cursor there and drops any selection.
+            if let Some(offset) = self.editor.offset_at(at) {
+                self.editor.editor.buffer.move_to(offset, false);
+                self.editor.editor.menu = None;
+            }
         } else if self.results.area.contains(at) {
             self.focus = Panel::Results;
             self.close_menus();
@@ -355,7 +372,17 @@ impl ShellPage {
 
     /// Runs the editor's statement. Returns whether to quit.
     fn submit(&mut self, screen: &mut Screen) -> bool {
-        let text = self.editor.editor.buffer.text().to_string();
+        // Highlighted text runs on its own; otherwise everything in the editor.
+        let selected = self
+            .editor
+            .editor
+            .buffer
+            .selected_text()
+            .filter(|t| !t.trim().is_empty())
+            .map(str::to_string);
+        let text = selected
+            .clone()
+            .unwrap_or_else(|| self.editor.editor.buffer.text().to_string());
         self.editor.editor.menu = None;
         if text.trim().is_empty() {
             self.editor.editor.buffer.clear();

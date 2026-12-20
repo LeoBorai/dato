@@ -74,6 +74,7 @@ impl TextEditor {
     pub fn on_key(&mut self, key: KeyEvent, cache: &SchemaCache, scope: Scope) -> Edit {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         // Edits are undone one run of typing at a time.
         let typed = matches!(key.code, KeyCode::Char(_)) && !ctrl && !alt;
         let moves = matches!(
@@ -93,7 +94,7 @@ impl TextEditor {
         ) || (ctrl
             && matches!(key.code, KeyCode::Char('a' | 'e' | 'z' | 'y' | 'f' | 'o')));
         if typed {
-            if !self.typing {
+            if !self.typing || self.buffer.selection().is_some() {
                 self.snapshot();
             }
         } else if !moves {
@@ -101,6 +102,43 @@ impl TextEditor {
         }
         self.typing = typed;
         match key.code {
+            // Shift extends the selection: by character, line, or word with Ctrl/Alt.
+            KeyCode::Left if shift && (ctrl || alt) => {
+                self.buffer.extend(TextBuffer::word_left);
+                self.menu = None;
+            }
+            KeyCode::Right if shift && (ctrl || alt) => {
+                self.buffer.extend(TextBuffer::word_right);
+                self.menu = None;
+            }
+            KeyCode::Left if shift => {
+                self.buffer.extend(TextBuffer::left);
+                self.menu = None;
+            }
+            KeyCode::Right if shift => {
+                self.buffer.extend(TextBuffer::right);
+                self.menu = None;
+            }
+            KeyCode::Up if shift && !ctrl && !alt => {
+                self.buffer.extend(TextBuffer::up);
+                self.menu = None;
+            }
+            KeyCode::Down if shift && !ctrl && !alt => {
+                self.buffer.extend(TextBuffer::down);
+                self.menu = None;
+            }
+            KeyCode::Home if shift => {
+                self.buffer.extend(TextBuffer::home);
+                self.menu = None;
+            }
+            KeyCode::End if shift => {
+                self.buffer.extend(TextBuffer::end);
+                self.menu = None;
+            }
+            KeyCode::Char('a') if alt => {
+                self.buffer.select_all();
+                self.menu = None;
+            }
             KeyCode::Char('z') if ctrl => self.undo_edit(),
             KeyCode::Char('y') if ctrl => self.redo_edit(),
             // Ctrl+D deletes the line, Ctrl+X the whole text; Ctrl+Z undoes both.
@@ -144,7 +182,10 @@ impl TextEditor {
                 None => self.newline(),
             },
             KeyCode::Esc => {
-                if self.menu.take().is_none() {
+                if self.buffer.selection().is_some() {
+                    self.buffer.clear_selection();
+                    self.menu = None;
+                } else if self.menu.take().is_none() {
                     return Edit::Escape;
                 }
             }
@@ -351,5 +392,33 @@ mod tests {
             press(&mut e, KeyCode::Down, mods);
             assert_eq!(e.buffer.text(), "select 2;");
         }
+    }
+
+    #[test]
+    fn shift_arrows_select_and_typing_replaces() {
+        let mut e = TextEditor::new(InputHistory::default());
+        e.buffer.set("select 1");
+        for _ in 0..3 {
+            press(&mut e, KeyCode::Left, KeyModifiers::SHIFT);
+        }
+        assert_eq!(e.buffer.selected_text(), Some("t 1"));
+        press(&mut e, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(e.buffer.text(), "selecx");
+        // Word-wise with Ctrl+Shift, all with Alt+A, Esc drops it.
+        press(
+            &mut e,
+            KeyCode::Left,
+            KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+        );
+        assert_eq!(e.buffer.selected_text(), Some("selecx"));
+        press(&mut e, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(e.buffer.selection(), None);
+        press(&mut e, KeyCode::Char('a'), KeyModifiers::ALT);
+        assert_eq!(e.buffer.selected_text(), Some("selecx"));
+        // Undo gets the text back.
+        press(&mut e, KeyCode::Char('q'), KeyModifiers::NONE);
+        assert_eq!(e.buffer.text(), "q");
+        press(&mut e, KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(e.buffer.text(), "selecx");
     }
 }

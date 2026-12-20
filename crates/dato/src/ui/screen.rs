@@ -22,9 +22,9 @@ pub struct Screen {
 fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
-    // Clicks (with SGR coordinates); the wheel scrolls the console. Tracking every pointer
-    // move would flood the shell with events it has no use for.
-    print!("\x1b[?1000h\x1b[?1006h");
+    // Clicks and drags (with SGR coordinates); the wheel scrolls the console. Mode 1002
+    // reports pointer moves only while a button is held, so the shell is not flooded.
+    print!("\x1b[?1002h\x1b[?1006h");
     // Where the terminal can tell Cmd+C from Ctrl+C, it says so.
     if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
         execute!(
@@ -37,7 +37,7 @@ fn enter() -> io::Result<()> {
 
 /// Gives the terminal back as it was.
 pub fn leave() {
-    print!("\x1b[?1006l\x1b[?1000l");
+    print!("\x1b[?1006l\x1b[?1002l");
     let _ = execute!(
         io::stdout(),
         PopKeyboardEnhancementFlags,
