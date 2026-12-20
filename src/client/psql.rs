@@ -198,7 +198,7 @@ impl PsqlClient {
         sources: &[(Option<u32>, Option<i16>)],
     ) -> Vec<ColumnMeta> {
         let mut keys: std::collections::HashMap<u32, Vec<i16>> = Default::default();
-        let mut refs: std::collections::HashMap<u32, Vec<i16>> = Default::default();
+        let mut refs: std::collections::HashMap<u32, Vec<(i16, ForeignKey)>> = Default::default();
         types
             .iter()
             .zip(sources)
@@ -214,8 +214,10 @@ impl PsqlClient {
                     (Some(oid), Some(n)) if *oid != 0 => refs
                         .entry(*oid)
                         .or_insert_with(|| self.foreign_key_attnums(*oid))
-                        .contains(n),
-                    _ => false,
+                        .iter()
+                        .find(|(at, _)| at == n)
+                        .map(|(_, fk)| fk.clone()),
+                    _ => None,
                 };
                 ColumnMeta {
                     type_name: Some(ty.name().to_string()),
@@ -228,14 +230,33 @@ impl PsqlClient {
             .collect()
     }
 
-    fn foreign_key_attnums(&mut self, oid: u32) -> Vec<i16> {
+    /// The columns of the table that are part of a foreign key, by attribute
+    /// number, with what each references.
+    fn foreign_key_attnums(&mut self, oid: u32) -> Vec<(i16, ForeignKey)> {
         self.client
             .query(
-                "SELECT unnest(conkey)::int2 FROM pg_constraint \
-                 WHERE contype = 'f' AND conrelid = $1",
+                "SELECT k.attnum::int2, c.confrelid::regclass::text, ra.attname::text, a.attname::text \
+                 FROM pg_constraint c, \
+                      unnest(c.conkey, c.confkey) AS k(attnum, ref_attnum) \
+                 JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.ref_attnum \
+                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum \
+                 WHERE c.contype = 'f' AND c.conrelid = $1",
                 &[&oid],
             )
-            .map(|rows| rows.iter().map(|r| r.get::<_, i16>(0)).collect())
+            .map(|rows| {
+                rows.iter()
+                    .map(|r| {
+                        (
+                            r.get::<_, i16>(0),
+                            ForeignKey {
+                                column: r.get::<_, String>(3),
+                                ref_table: r.get::<_, String>(1),
+                                ref_column: r.get::<_, String>(2),
+                            },
+                        )
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

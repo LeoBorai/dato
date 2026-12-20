@@ -111,7 +111,7 @@ fn ascii(rs: &ResultSet, colors: bool, stacked: bool, out: &mut dyn Write) -> io
     // `PK` and `FK` under the type of key columns, in the stacked header.
     let marks: Vec<String> = (0..header.len())
         .map(|i| match meta(i) {
-            Some(m) => [(m.primary_key, "PK"), (m.foreign_key, "FK")]
+            Some(m) => [(m.primary_key, "PK"), (m.foreign_key.is_some(), "FK")]
                 .iter()
                 .filter(|(on, _)| *on)
                 .map(|(_, s)| *s)
@@ -507,7 +507,7 @@ mod tests {
             primary_key: pk,
             boolean,
             json: false,
-            foreign_key: false,
+            foreign_key: None,
         };
         ResultSet {
             columns: vec!["id".into(), "name".into(), "ok".into()],
@@ -585,10 +585,14 @@ mod tests {
     #[test]
     fn stacked_header_flags_keys() {
         use crate::client::ColumnMeta;
-        let m = |t: &str, pk, fk| ColumnMeta {
+        let m = |t: &str, pk, fk: bool| ColumnMeta {
             type_name: Some(t.into()),
             primary_key: pk,
-            foreign_key: fk,
+            foreign_key: fk.then(|| crate::client::ForeignKey {
+                column: "user_id".into(),
+                ref_table: "users".into(),
+                ref_column: "id".into(),
+            }),
             ..Default::default()
         };
         let r = ResultSet {

@@ -69,7 +69,7 @@ pub enum ResultsKey {
     /// Turn the page: next (`true`) or previous.
     Turn(bool),
     /// Open a cell.
-    Open(CellModal),
+    Open(Box<CellModal>),
     /// Say something in the footer.
     Notice(String),
 }
@@ -338,7 +338,9 @@ impl ResultsPanel {
         match key.code {
             KeyCode::Char(c @ '1'..='3') => return ResultsKey::Focus(c),
             KeyCode::Enter if self.has_rows() && self.hover.is_some() => {
-                return self.open_cell().map_or(ResultsKey::Done, ResultsKey::Open);
+                return self
+                    .open_cell()
+                    .map_or(ResultsKey::Done, |c| ResultsKey::Open(Box::new(c)));
             }
             KeyCode::Char('q' | 'i') | KeyCode::Esc | KeyCode::Enter => {
                 return ResultsKey::Editor;

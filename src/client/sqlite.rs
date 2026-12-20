@@ -109,7 +109,7 @@ impl SqliteClient {
     /// Declared type and primary-key membership of each result column.
     fn column_meta(&self, stmt: &rusqlite::Statement<'_>) -> Vec<ColumnMeta> {
         let mut keys: std::collections::HashMap<String, Vec<String>> = Default::default();
-        let mut refs: std::collections::HashMap<String, Vec<String>> = Default::default();
+        let mut refs: std::collections::HashMap<String, Vec<ForeignKey>> = Default::default();
         let origins: Vec<_> = stmt
             .columns_with_metadata()
             .map(|m| {
@@ -135,8 +135,9 @@ impl SqliteClient {
                         .entry(t.to_string())
                         .or_insert_with(|| self.foreign_key_columns(t))
                         .iter()
-                        .any(|k| k.eq_ignore_ascii_case(o)),
-                    _ => false,
+                        .find(|k| k.column.eq_ignore_ascii_case(o))
+                        .cloned(),
+                    _ => None,
                 };
                 let type_name = c
                     .decl_type()
@@ -159,17 +160,22 @@ impl SqliteClient {
             .collect()
     }
 
-    fn foreign_key_columns(&self, table: &str) -> Vec<String> {
+    fn foreign_key_columns(&self, table: &str) -> Vec<ForeignKey> {
+        let text = |v: &Value| match v {
+            Value::Text(t) => t.clone(),
+            _ => String::new(),
+        };
         self.query_set(
-            "SELECT \"from\" FROM pragma_foreign_key_list(?1)",
+            "SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1)",
             &[&table],
         )
         .map(|rs| {
             rs.rows
-                .into_iter()
-                .filter_map(|mut r| match r.pop() {
-                    Some(Value::Text(t)) => Some(t),
-                    _ => None,
+                .iter()
+                .map(|r| ForeignKey {
+                    column: text(&r[0]),
+                    ref_table: text(&r[1]),
+                    ref_column: text(&r[2]),
                 })
                 .collect()
         })

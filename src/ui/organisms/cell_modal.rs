@@ -4,11 +4,11 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use crate::client::ResultSet;
+use crate::client::{ForeignKey, ResultSet, Value};
 use crate::render::cell_text;
 use crate::ui::atoms::clipboard;
 use crate::ui::atoms::json_style::json_styles;
@@ -21,10 +21,26 @@ pub enum CellKey {
     Close,
     /// The text on screen went to the clipboard.
     Copied,
+    /// Run this statement, which reads the row the cell refers to.
+    Goto(String),
 }
 
-/// What the footer says while the modal is open.
-pub const HINT: &str = "Cell · Esc close · Tab JSON pretty/raw · / find · n/N next/previous · ↑/↓ PgUp/PgDn scroll · c copy";
+/// The statement that reads the row a foreign key value refers to, when the
+/// value can be written as a literal.
+fn reference_sql(fk: &ForeignKey, value: &Value) -> Option<String> {
+    let literal = match value {
+        Value::Integer(i) => i.to_string(),
+        Value::Real(r) => r.to_string(),
+        Value::Numeric(n) => n.clone(),
+        Value::Text(t) => format!("'{}'", t.replace('\'', "''")),
+        Value::Null | Value::Blob(_) => return None,
+    };
+    Some(format!(
+        "SELECT * FROM {t} WHERE {t}.{c} = {literal}",
+        t = fk.ref_table,
+        c = fk.ref_column
+    ))
+}
 
 pub struct CellModal {
     /// Column name, type and row, for the title.
@@ -38,6 +54,10 @@ pub struct CellModal {
     find: FindText,
     /// Size of the text area at the last draw.
     height: usize,
+    /// Where the value points when the column is a foreign key: the table and
+    /// column, and the statement that reads that row.
+    reference: Option<(String, String)>,
+    goto: Option<String>,
 }
 
 impl CellModal {
@@ -54,7 +74,13 @@ impl CellModal {
             set.columns.get(col).map_or("", String::as_str),
             row + 1
         );
+        let fk = set.meta.get(col).and_then(|m| m.foreign_key.as_ref());
+        let goto = fk.and_then(|fk| reference_sql(fk, set.rows.get(row)?.get(col)?));
         Some(Self {
+            reference: fk
+                .filter(|_| goto.is_some())
+                .map(|fk| (fk.ref_table.clone(), fk.ref_column.clone())),
+            goto,
             title,
             show_pretty: text.pretty.is_some(),
             raw: text.raw,
@@ -63,6 +89,18 @@ impl CellModal {
             find: FindText::default(),
             height: 10,
         })
+    }
+
+    /// What the footer says while the modal is open.
+    pub fn hint(&self) -> String {
+        let go = if self.goto.is_some() {
+            "Enter go to reference · "
+        } else {
+            ""
+        };
+        format!(
+            "Cell · {go}Esc close · Tab JSON pretty/raw · / find · n/N next/previous · ↑/↓ PgUp/PgDn scroll · c copy"
+        )
     }
 
     fn text(&self) -> &str {
@@ -97,6 +135,11 @@ impl CellModal {
                 self.show_pretty = !self.show_pretty;
                 self.scroll = 0;
                 self.refind();
+            }
+            KeyCode::Enter => {
+                if let Some(sql) = self.goto.clone() {
+                    return CellKey::Goto(sql);
+                }
             }
             KeyCode::Char('/') => self.find.typing = true,
             KeyCode::Char('f') if ctrl => self.find.typing = true,
@@ -212,9 +255,54 @@ impl CellModal {
             Paragraph::new(shown),
             Rect::new(inner.x, inner.y, inner.width, text_h as u16),
         );
+        let bar = match &self.reference {
+            Some((table, column)) if !self.find.typing && self.find.query.is_empty() => {
+                Line::from(vec![
+                    Span::styled(
+                        "Enter",
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(" Go to reference "),
+                    Span::styled(
+                        format!("→ {table}.{column} · / find · c copy · Esc close"),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ])
+            }
+            _ => self.find.bar(),
+        };
         f.render_widget(
-            Paragraph::new(self.find.bar()),
+            Paragraph::new(bar),
             Rect::new(inner.x, inner.y + text_h as u16, inner.width, 1),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fk() -> ForeignKey {
+        ForeignKey {
+            column: "user_id".into(),
+            ref_table: "users".into(),
+            ref_column: "id".into(),
+        }
+    }
+
+    #[test]
+    fn reference_reads_the_row_the_value_points_to() {
+        assert_eq!(
+            reference_sql(&fk(), &Value::Integer(7)).as_deref(),
+            Some("SELECT * FROM users WHERE users.id = 7")
+        );
+        assert_eq!(
+            reference_sql(&fk(), &Value::Text("o'neil".into())).as_deref(),
+            Some("SELECT * FROM users WHERE users.id = 'o''neil'")
+        );
+        assert_eq!(reference_sql(&fk(), &Value::Null), None);
+        assert_eq!(reference_sql(&fk(), &Value::Blob(vec![1])), None);
     }
 }

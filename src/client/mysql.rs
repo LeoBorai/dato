@@ -113,7 +113,7 @@ fn column_meta(c: &mysql::Column) -> ColumnMeta {
         primary_key: c.flags().contains(ColumnFlags::PRI_KEY_FLAG),
         boolean,
         json: ty == T::MYSQL_TYPE_JSON,
-        foreign_key: false,
+        foreign_key: None,
     }
 }
 
@@ -264,7 +264,7 @@ impl MySqlClient {
         results: &mut [StatementResult],
         origins: &[Vec<(String, String, String)>],
     ) {
-        let mut known: std::collections::HashMap<(String, String), Vec<String>> =
+        let mut known: std::collections::HashMap<(String, String), Vec<ForeignKey>> =
             Default::default();
         let sets = results.iter_mut().filter_map(|r| match r {
             StatementResult::Rows(rs) => Some(rs),
@@ -279,15 +279,26 @@ impl MySqlClient {
                     .entry((schema.clone(), table.clone()))
                     .or_insert_with(|| {
                         self.conn
-                            .exec::<String, _, _>(
-                                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                            .exec::<(String, String, String), _, _>(
+                                "SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+                                 FROM information_schema.KEY_COLUMN_USAGE \
                                  WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
                                  AND REFERENCED_TABLE_NAME IS NOT NULL",
                                 (schema.as_str(), table.as_str()),
                             )
                             .unwrap_or_default()
+                            .into_iter()
+                            .map(|(column, ref_table, ref_column)| ForeignKey {
+                                column,
+                                ref_table,
+                                ref_column,
+                            })
+                            .collect()
                     });
-                meta.foreign_key = keys.iter().any(|k| k.eq_ignore_ascii_case(column));
+                meta.foreign_key = keys
+                    .iter()
+                    .find(|k| k.column.eq_ignore_ascii_case(column))
+                    .cloned();
             }
         }
     }

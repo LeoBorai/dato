@@ -6,7 +6,6 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::cell_modal;
 use crate::ui::atoms::Panel;
 
 /// Where to contribute.
@@ -17,7 +16,8 @@ const LINK_TEXT: &str = "Contribute";
 pub struct StatusBar<'a> {
     /// Shown instead of the hints until the next key.
     pub notice: Option<&'a str>,
-    pub cell_open: bool,
+    /// The hint of the cell modal, when one is open.
+    pub cell_hint: Option<String>,
     pub running: bool,
     pub focus: Panel,
     pub wrapped: bool,
@@ -27,8 +27,8 @@ impl StatusBar<'_> {
     fn text(&self) -> String {
         if let Some(notice) = self.notice {
             notice.to_string()
-        } else if self.cell_open {
-            cell_modal::HINT.to_string()
+        } else if let Some(hint) = &self.cell_hint {
+            hint.clone()
         } else if self.running {
             "Running... Ctrl-C to cancel".to_string()
         } else if self.focus == Panel::Results {

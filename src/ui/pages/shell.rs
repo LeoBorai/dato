@@ -181,7 +181,7 @@ impl ShellPage {
         }
         self.link = StatusBar {
             notice: self.notice.as_deref(),
-            cell_open: self.cell.is_some(),
+            cell_hint: self.cell.as_ref().map(CellModal::hint),
             running: self.running,
             focus: self.focus,
             wrapped: self.results.wrapped,
@@ -231,6 +231,12 @@ impl ShellPage {
             match cell.on_key(key) {
                 CellKey::Close => self.cell = None,
                 CellKey::Copied => self.notice = Some("Copied the cell".into()),
+                CellKey::Goto(sql) => {
+                    // Show the statement in the editor, and run it.
+                    self.cell = None;
+                    self.editor.editor.buffer.set(&sql);
+                    return self.run_text(screen, sql, false);
+                }
                 CellKey::Keep => {}
             }
             return false;
@@ -308,7 +314,7 @@ impl ShellPage {
             ResultsKey::Focus(c) => self.focus_panel(c),
             ResultsKey::Editor => self.focus = Panel::Editor,
             ResultsKey::Turn(next) => self.turn(screen, next),
-            ResultsKey::Open(cell) => self.cell = Some(cell),
+            ResultsKey::Open(cell) => self.cell = Some(*cell),
             ResultsKey::Notice(text) => self.notice = Some(text),
         }
         false
