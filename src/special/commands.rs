@@ -295,6 +295,17 @@ pub fn settings(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
     vec![Output::Text(format!("row_limit = {}\n", s.row_limit()))]
 }
 
+/// `\\last [n]` asks the shell to reopen its n-th newest result.
+pub fn last(_s: &mut Session, arg: Option<&str>) -> Vec<Output> {
+    match arg.map(str::trim).filter(|a| !a.is_empty()) {
+        None => vec![Output::Recall(1)],
+        Some(a) => match a.parse::<usize>() {
+            Ok(n) if n > 0 => vec![Output::Recall(n)],
+            _ => vec![Output::Error("usage: \\last [n]".into())],
+        },
+    }
+}
+
 /// `\\connect` alone opens the wizard; `\\connect <server> <args>` parses the
 /// server's connection arguments. The shell performs the actual connection.
 pub fn connect(_s: &mut Session, arg: Option<&str>) -> Vec<Output> {

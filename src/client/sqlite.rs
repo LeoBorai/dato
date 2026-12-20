@@ -109,6 +109,7 @@ impl SqliteClient {
     /// Declared type and primary-key membership of each result column.
     fn column_meta(&self, stmt: &rusqlite::Statement<'_>) -> Vec<ColumnMeta> {
         let mut keys: std::collections::HashMap<String, Vec<String>> = Default::default();
+        let mut refs: std::collections::HashMap<String, Vec<ForeignKey>> = Default::default();
         let origins: Vec<_> = stmt
             .columns_with_metadata()
             .map(|m| {
@@ -129,6 +130,15 @@ impl SqliteClient {
                         .any(|k| k.eq_ignore_ascii_case(o)),
                     _ => false,
                 };
+                let foreign_key = match (table.as_deref(), origin.as_deref()) {
+                    (Some(t), Some(o)) => refs
+                        .entry(t.to_string())
+                        .or_insert_with(|| self.foreign_key_columns(t))
+                        .iter()
+                        .find(|k| k.column.eq_ignore_ascii_case(o))
+                        .cloned(),
+                    _ => None,
+                };
                 let type_name = c
                     .decl_type()
                     .filter(|t| !t.is_empty())
@@ -136,13 +146,40 @@ impl SqliteClient {
                 let boolean = type_name
                     .as_deref()
                     .is_some_and(|t| t == "boolean" || t == "bool");
+                let json = type_name
+                    .as_deref()
+                    .is_some_and(|t| t == "json" || t == "jsonb");
                 ColumnMeta {
                     type_name,
                     primary_key,
                     boolean,
+                    json,
+                    foreign_key,
                 }
             })
             .collect()
+    }
+
+    fn foreign_key_columns(&self, table: &str) -> Vec<ForeignKey> {
+        let text = |v: &Value| match v {
+            Value::Text(t) => t.clone(),
+            _ => String::new(),
+        };
+        self.query_set(
+            "SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1)",
+            &[&table],
+        )
+        .map(|rs| {
+            rs.rows
+                .iter()
+                .map(|r| ForeignKey {
+                    column: text(&r[0]),
+                    ref_table: text(&r[1]),
+                    ref_column: text(&r[2]),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     fn primary_key_columns(&self, table: &str) -> Vec<String> {

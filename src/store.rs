@@ -66,6 +66,9 @@ pub struct SavedConnection {
     pub safeguard: Option<Safeguard>,
 }
 
+/// Characters of a host the welcome screen shows.
+const HOST_SHOWN: usize = 128;
+
 impl SavedConnection {
     pub fn server(&self) -> Server {
         self.opts.server()
@@ -94,6 +97,35 @@ impl SavedConnection {
                 )
             }
         }
+    }
+
+    /// What it opens: the database's name, or the file for SQLite.
+    pub fn database(&self) -> String {
+        match &self.opts {
+            ConnectOptions::Sqlite { .. } => self.detail(),
+            ConnectOptions::MySql(o) => o.database.clone().unwrap_or_else(|| "(default)".into()),
+            ConnectOptions::Psql(o) => o.dbname.clone().unwrap_or_else(|| "(default)".into()),
+        }
+    }
+
+    /// Where it connects and as whom: `host:port` and the user. The host is cut
+    /// to 128 characters. `None` for SQLite, which opens a file.
+    pub fn endpoint(&self) -> Option<(String, String)> {
+        let (host, port, user, vault) = match &self.opts {
+            ConnectOptions::Sqlite { .. } => return None,
+            ConnectOptions::MySql(o) => (&o.host, o.port, &o.user, o.vault.as_ref()),
+            ConnectOptions::Psql(o) => (&o.host, o.port, &o.user, o.vault.as_ref()),
+        };
+        let host = if host.chars().count() > HOST_SHOWN {
+            let cut: String = host.chars().take(HOST_SHOWN).collect();
+            format!("{cut}…")
+        } else {
+            host.clone()
+        };
+        Some((
+            format!("{host}:{port}"),
+            shown_user(user, vault).to_string(),
+        ))
     }
 
     fn to_json(&self) -> Value {
@@ -612,6 +644,29 @@ mod tests {
         let path = dir.path().join("connections.json");
         std::fs::write(&path, "{nope").unwrap();
         assert!(Store::load(path).is_err());
+    }
+
+    #[test]
+    fn welcome_lines_name_the_database_and_where_it_is() {
+        let c = |opts| SavedConnection {
+            name: "x".into(),
+            opts,
+            last_used: 0,
+            tag: None,
+            safeguard: None,
+        };
+        let long = c(pg("shop", None));
+        assert_eq!(long.database(), "shop");
+        let (at, _) = long.endpoint().unwrap();
+        assert_eq!(at, "localhost:5432");
+        let mut o = pg("shop", None);
+        if let ConnectOptions::Psql(p) = &mut o {
+            p.host = "h".repeat(300);
+        }
+        let (at, _) = c(o).endpoint().unwrap();
+        assert_eq!(at.chars().count(), 128 + 1 + ":5432".len());
+        assert!(at.contains('…'));
+        assert_eq!(c(ConnectOptions::sqlite(None)).endpoint(), None);
     }
 
     #[test]

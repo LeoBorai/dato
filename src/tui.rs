@@ -1,4 +1,4 @@
-//! The interactive shell (litecli-style REPL).
+//! The interactive shell's pieces: prompt line, connection messages and output.
 
 pub mod interrupt;
 mod progress;
@@ -6,22 +6,14 @@ mod safeguard;
 pub mod session;
 pub mod welcome;
 
-use std::borrow::Cow;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
-use reedline::{
-    EditCommand, FileBackedHistory, Prompt, PromptEditMode, PromptHistorySearch,
-    PromptHistorySearchStatus, Signal,
-};
-
 use crate::cli::cmd::ask_password;
 use crate::client::ConnectOptions;
-use crate::editor::{self, external};
-use crate::paging::ResultPage;
 use crate::paths;
 use crate::store::default_name;
-use crate::ui::organisms::{ConnectWizard, NewConnection, PageTurn, Pager, too_tall, too_wide};
+use crate::ui::organisms::{ConnectWizard, NewConnection};
 use crate::ui::{server_color, server_title, term};
 use nu_ansi_term::{Color, Style};
 use session::{Output, PromptInfo, Session, Target};
@@ -29,9 +21,6 @@ use std::time::Duration;
 
 /// Marks the end of the connection name; takes the server's color.
 const DIVIDER: &str = "✱";
-/// Ends the prompt; `...` marks the continuation lines of a statement.
-const INDICATOR: &str = "▶︎ ";
-const MULTILINE_INDICATOR: &str = "↩︎ ";
 
 struct SqlPrompt {
     info: PromptInfo,
@@ -90,38 +79,6 @@ impl SqlPrompt {
 
         out.push('\n');
         out
-    }
-}
-
-impl Prompt for SqlPrompt {
-    fn render_prompt_left(&self) -> Cow<'_, str> {
-        Cow::Owned(self.left())
-    }
-    /// The left side carries its own colors.
-    fn get_prompt_color(&self) -> reedline::Color {
-        reedline::Color::Default
-    }
-    fn render_prompt_right(&self) -> Cow<'_, str> {
-        Cow::Borrowed("")
-    }
-    fn render_prompt_indicator(&self, _mode: PromptEditMode) -> Cow<'_, str> {
-        Cow::Borrowed(INDICATOR)
-    }
-    fn render_prompt_multiline_indicator(&self) -> Cow<'_, str> {
-        Cow::Borrowed(MULTILINE_INDICATOR)
-    }
-    fn render_prompt_history_search_indicator(
-        &self,
-        history_search: PromptHistorySearch,
-    ) -> Cow<'_, str> {
-        let prefix = match history_search.status {
-            PromptHistorySearchStatus::Passing => "",
-            PromptHistorySearchStatus::Failing => "failing ",
-        };
-        Cow::Owned(format!(
-            "({prefix}reverse-search: {}) ",
-            history_search.term
-        ))
     }
 }
 
@@ -249,7 +206,7 @@ pub fn emit(outputs: &[Output], out: &mut dyn Write, err: &mut dyn Write, colors
             }
             Output::Quit => quit = true,
             // Connecting needs a terminal; the shell handles these before emitting.
-            Output::ConnectWizard | Output::Connect(_) => {
+            Output::ConnectWizard | Output::Connect(_) | Output::Recall(_) => {
                 let _ = writeln!(err, "{}", error_line(NOT_INTERACTIVE, colors.stderr));
             }
         }
@@ -258,57 +215,12 @@ pub fn emit(outputs: &[Output], out: &mut dyn Write, err: &mut dyn Write, colors
     quit
 }
 
-/// Shows `text` in the pager when it is wider or taller than the terminal, so rows stay
-/// aligned and the arrows scroll through columns and rows. Returns `false` (and shows
-/// nothing) when the text fits or stdout is not a terminal; the caller prints it.
-fn page(text: &str) -> bool {
-    use std::io::IsTerminal;
-    if !std::io::stdout().is_terminal() {
-        return false;
-    }
-    let Ok((columns, rows)) = crossterm::terminal::size() else {
-        return false;
-    };
-    if !too_wide(text, columns as usize) && !too_tall(text, rows as usize) {
-        return false;
-    }
-    // No pager (e.g. raw mode unavailable): fall back to plain output.
-    term::run(&mut Pager::new(text, columns as usize, rows as usize)).is_ok()
-}
-
 fn write_status(s: &str, out: &mut dyn Write, colors: Colors) {
     if colors.stdout {
         let _ = writeln!(out, "{}", dim().paint(s));
     } else {
         let _ = writeln!(out, "{s}");
     }
-}
-
-/// Shows a limited result in the pager when it does not fit the terminal or has
-/// more pages. Returns `false` (and shows nothing) otherwise.
-fn page_rows(session: &mut Session, page: &mut ResultPage) -> bool {
-    if !std::io::stdout().is_terminal() {
-        return false;
-    }
-    let Ok((columns, rows)) = crossterm::terminal::size() else {
-        return false;
-    };
-    let (columns, rows) = (columns as usize, rows as usize);
-    if !page.is_partial() && !too_wide(&page.text, columns) && !too_tall(&page.text, rows) {
-        return false;
-    }
-    let text = page.text.clone();
-    let mut pager =
-        Pager::new(&text, columns, rows).paged(page.summary(), page.is_partial(), |direction| {
-            let offset = match direction {
-                PageTurn::Next if page.has_next() => page.offset + page.limit,
-                PageTurn::Previous if page.has_previous() => page.offset.saturating_sub(page.limit),
-                _ => return Ok(None),
-            };
-            session.turn_page(page, offset)?;
-            Ok(Some((page.text.clone(), page.summary())))
-        });
-    term::run(&mut pager).is_ok()
 }
 
 /// Asks for the password when the options need one, connects and reports the
@@ -361,7 +273,7 @@ fn remember(new: &NewConnection, opts: &ConnectOptions, err: &mut dyn Write) {
 /// password when the options need one, then replaces the session's connection.
 /// A cancelled wizard or a failed connect keeps the current connection. A
 /// connection made with the wizard is saved for the welcome screen.
-fn connect(
+pub(crate) fn connect(
     session: &mut Session,
     opts: Option<ConnectOptions>,
     out: &mut dyn Write,
@@ -398,79 +310,16 @@ fn connect(
 
 /// Runs the interactive shell until the user quits. Returns the process exit code.
 pub fn run(mut session: Session) -> i32 {
-    interrupt::install();
     session.set_prompter(Box::new(safeguard::Modals));
     session.set_progress(Box::new(progress::Bar::default()));
-    let mut line_editor = editor::build(session.schema(), session.dialect());
-    match paths::ensure_app_dir() {
-        Ok(_) => {
-            paths::migrate_legacy_history();
-            if let Some(path) = history_path() {
-                match FileBackedHistory::with_file(1000, path) {
-                    Ok(h) => line_editor = line_editor.with_history(Box::new(h)),
-                    Err(e) => eprintln!("warning: history disabled: {e}"),
-                }
-            }
-        }
-        Err(e) => eprintln!("warning: history disabled: cannot create ~/.dato: {e}"),
-    }
-    let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
+    crate::ui::pages::run(session)
+}
 
-    loop {
-        // Rebuilt each time: `\\connect` and MySQL `USE` change the label.
-        let prompt = SqlPrompt {
-            info: session.prompt_info(),
-        };
-        match line_editor.read_line(&prompt) {
-            Ok(Signal::Success(buffer)) => {
-                if let Some(rest) = external::strip_edit_suffix(&buffer) {
-                    match external::edit(rest.trim_end()) {
-                        Ok(text) => {
-                            line_editor.run_edit_commands(&[EditCommand::InsertString(text)]);
-                        }
-                        Err(e) => eprintln!(
-                            "{}",
-                            error_line(format!("cannot run editor: {e}"), use_color())
-                        ),
-                    }
-                    continue;
-                }
-                for output in session.handle(&buffer) {
-                    let quit = match output {
-                        Output::ConnectWizard => {
-                            connect(&mut session, None, &mut stdout, &mut stderr);
-                            false
-                        }
-                        Output::Connect(opts) => {
-                            connect(&mut session, Some(*opts), &mut stdout, &mut stderr);
-                            false
-                        }
-                        Output::Text(text) if page(&text) => false,
-                        Output::Page(mut rows) => {
-                            !page_rows(&mut session, &mut rows)
-                                && emit(
-                                    &[Output::Page(rows)],
-                                    &mut stdout,
-                                    &mut stderr,
-                                    Colors::detect(),
-                                )
-                        }
-                        other => emit(&[other], &mut stdout, &mut stderr, Colors::detect()),
-                    };
-                    if quit {
-                        return 0;
-                    }
-                }
-            }
-            Ok(Signal::CtrlC(_)) => {}
-            Ok(Signal::CtrlD) => return 0,
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("{}", error_line(e, use_color()));
-                return 1;
-            }
-        }
-    }
+/// The prompt's connection line, with colors, without the line break.
+pub fn prompt_left(info: &PromptInfo) -> String {
+    let mut line = SqlPrompt { info: info.clone() }.left();
+    line.pop();
+    line
 }
 
 #[cfg(test)]
@@ -624,7 +473,6 @@ mod tests {
         assert_eq!(plain(&SqlPrompt { info: none }.left()), "(none)\n");
         assert_eq!(format_took(Duration::from_secs(65)), "1m 5s");
         assert_eq!(format_took(Duration::from_secs(3700)), "1h 1m");
-        assert_eq!(INDICATOR, "▶\u{fe0e} ");
     }
 
     #[test]

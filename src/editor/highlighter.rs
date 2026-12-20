@@ -1,9 +1,6 @@
 //! SQL syntax highlighting.
 
-use std::sync::{Arc, RwLock};
-
 use nu_ansi_term::{Color, Style};
-use reedline::{Highlighter, StyledText};
 
 use crate::dialect::Dialect;
 use crate::server::Server;
@@ -40,25 +37,6 @@ pub fn spans_with(line: &str, server: Server) -> Vec<(Style, String)> {
         ));
     }
     out
-}
-
-/// Highlights with the dialect of the session's current server.
-pub struct SqlHighlighter {
-    dialect: Arc<RwLock<Server>>,
-}
-
-impl SqlHighlighter {
-    pub fn new(dialect: Arc<RwLock<Server>>) -> Self {
-        Self { dialect }
-    }
-}
-
-impl Highlighter for SqlHighlighter {
-    fn highlight(&self, line: &str, _cursor: usize) -> StyledText {
-        let mut st = StyledText::new();
-        st.buffer = spans_with(line, *self.dialect.read().unwrap());
-        st
-    }
 }
 
 #[cfg(test)]

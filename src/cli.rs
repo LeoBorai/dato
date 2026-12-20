@@ -121,7 +121,7 @@ pub fn run_batch(
         let failed = outputs.iter().any(|o| {
             matches!(
                 o,
-                Output::Error(_) | Output::ConnectWizard | Output::Connect(_)
+                Output::Error(_) | Output::ConnectWizard | Output::Connect(_) | Output::Recall(_)
             )
         });
         let quit = tui::emit(&outputs, out, err, tui::Colors::detect());

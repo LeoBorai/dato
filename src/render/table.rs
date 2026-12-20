@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use nu_ansi_term::{Color, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{Format, display};
+use super::{Format, cell};
 use crate::client::{ColumnMeta, ResultSet, Value};
 
 struct Cell {
@@ -20,18 +20,6 @@ fn clean(s: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
         .collect()
-}
-
-/// Longest cell text in the `ascii` table; longer text ends in `…`.
-const MAX_CELL_WIDTH: usize = 60;
-
-fn truncate(s: String) -> String {
-    if s.chars().count() <= MAX_CELL_WIDTH {
-        return s;
-    }
-    let mut t: String = s.chars().take(MAX_CELL_WIDTH - 1).collect();
-    t.push('…');
-    t
 }
 
 fn pad(text: &str, width: usize, right: bool) -> String {
@@ -62,12 +50,17 @@ fn value_style(v: &Value, meta: Option<&ColumnMeta>) -> Option<Style> {
     if matches!(v, Value::Null) {
         return Some(Style::new().italic().fg(Color::DarkGray));
     }
-    if v.is_numeric() && meta.is_none_or(|m| !m.primary_key && !m.boolean) {
+    if v.is_numeric()
+        && meta.is_none_or(|m| !m.primary_key && m.foreign_key.is_none() && !m.boolean)
+    {
         return Some(Style::new().fg(Color::Magenta));
     }
     let m = meta?;
     if m.primary_key {
         Some(Style::new().fg(Color::Fixed(214)))
+    } else if m.foreign_key.is_some() {
+        // As the `FK` in the header.
+        Some(Style::new().fg(Color::Cyan))
     } else if m.boolean {
         Some(Style::new().fg(Color::Yellow))
     } else {
@@ -87,14 +80,50 @@ fn value_style(v: &Value, meta: Option<&ColumnMeta>) -> Option<Style> {
 ///
 /// With `colors`, header names are bold light blue with a plain type, and
 /// values are colored by kind (key orange, boolean yellow, number magenta,
-/// NULL dim italic); text stays neutral. Cells are cut at 60 characters.
+/// NULL dim italic); text stays neutral.
 pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Result<()> {
+    ascii(rs, colors, false, out)
+}
+
+/// The default table with each column's type on a line of its own below the
+/// name, in muted italics.
+pub fn render_stacked(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Result<()> {
+    ascii(rs, colors, true, out)
+}
+
+fn ascii(rs: &ResultSet, colors: bool, stacked: bool, out: &mut dyn Write) -> io::Result<()> {
     let meta = |i: usize| rs.meta.get(i).filter(|_| rs.meta.len() == rs.columns.len());
     let header: Vec<(String, Option<String>)> = rs
         .columns
         .iter()
         .enumerate()
-        .map(|(i, c)| header_parts(c, meta(i)))
+        .map(|(i, c)| {
+            let (name, ty) = header_parts(c, meta(i));
+            // Stacked, the type stands alone: no space or parentheses.
+            let ty = ty.map(|t| {
+                if stacked {
+                    t.trim()
+                        .trim_start_matches('(')
+                        .trim_end_matches(')')
+                        .to_string()
+                } else {
+                    t
+                }
+            });
+            (name, ty)
+        })
+        .collect();
+    // `PK` and `FK` under the type of key columns, in the stacked header.
+    let marks: Vec<String> = (0..header.len())
+        .map(|i| match meta(i) {
+            Some(m) => [(m.primary_key, "PK"), (m.foreign_key.is_some(), "FK")]
+                .iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, s)| *s)
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => String::new(),
+        })
         .collect();
     let rows: Vec<Vec<(String, Option<Style>, bool)>> = rs
         .rows
@@ -104,7 +133,7 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
                 .enumerate()
                 .map(|(i, v)| {
                     (
-                        truncate(clean(&display(v))),
+                        clean(&cell(rs, i, v)),
                         value_style(v, meta(i)),
                         v.is_numeric(),
                     )
@@ -113,9 +142,21 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
         })
         .collect();
     let head_w = |h: &(String, Option<String>)| {
-        UnicodeWidthStr::width(h.0.as_str()) + h.1.as_deref().map_or(0, UnicodeWidthStr::width)
+        let name = UnicodeWidthStr::width(h.0.as_str());
+        let ty = h.1.as_deref().map_or(0, UnicodeWidthStr::width);
+        if stacked { name.max(ty) } else { name + ty }
+    };
+    let second_w = |i: usize| {
+        let ty = header[i].1.as_deref().map_or(0, UnicodeWidthStr::width);
+        let mark = marks[i].len();
+        ty + mark + usize::from(ty > 0 && mark > 0)
     };
     let mut widths: Vec<usize> = header.iter().map(head_w).collect();
+    if stacked {
+        for (i, w) in widths.iter_mut().enumerate() {
+            *w = (*w).max(second_w(i));
+        }
+    }
     for row in &rows {
         for (i, c) in row.iter().enumerate() {
             widths[i] = widths[i].max(UnicodeWidthStr::width(c.0.as_str()));
@@ -138,6 +179,48 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
     let bottom = rule("─", "└", "┴", "┘");
 
     write!(out, "{top}")?;
+    if stacked {
+        let line = |second: bool| -> Vec<String> {
+            header
+                .iter()
+                .enumerate()
+                .zip(&widths)
+                .map(|((i, h), w)| {
+                    if second {
+                        let ty = h.1.as_deref().unwrap_or("");
+                        let muted = Style::new().italic().fg(Color::DarkGray);
+                        let key = if marks[i].starts_with("PK") {
+                            Style::new().bold().fg(Color::Fixed(214))
+                        } else {
+                            Style::new().bold().fg(Color::Cyan)
+                        };
+                        let mut text = paint(ty, colors.then_some(muted));
+                        if !marks[i].is_empty() {
+                            if !ty.is_empty() {
+                                text.push(' ');
+                            }
+                            text += &paint(&marks[i], colors.then_some(key));
+                        }
+                        let gap = " ".repeat(w.saturating_sub(second_w(i)));
+                        format!("{text}{gap}")
+                    } else {
+                        let style = Style::new().bold().fg(Color::LightBlue);
+                        let gap =
+                            " ".repeat(w.saturating_sub(UnicodeWidthStr::width(h.0.as_str())));
+                        format!("{}{gap}", paint(&h.0, colors.then_some(style)))
+                    }
+                })
+                .collect()
+        };
+        writeln!(out, "│ {} │", line(false).join(" │ "))?;
+        if header.iter().any(|h| h.1.is_some()) || marks.iter().any(|m| !m.is_empty()) {
+            writeln!(out, "│ {} │", line(true).join(" │ "))?;
+        }
+        if rows.is_empty() {
+            return write!(out, "{bottom}");
+        }
+        write!(out, "{head_rule}")?;
+    }
     let cells: Vec<String> = header
         .iter()
         .zip(&widths)
@@ -156,11 +239,13 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
             )
         })
         .collect();
-    writeln!(out, "│ {} │", cells.join(" │ "))?;
-    if rows.is_empty() {
-        return write!(out, "{bottom}");
+    if !stacked {
+        writeln!(out, "│ {} │", cells.join(" │ "))?;
+        if rows.is_empty() {
+            return write!(out, "{bottom}");
+        }
+        write!(out, "{head_rule}")?;
     }
-    write!(out, "{head_rule}")?;
     for (n, row) in rows.iter().enumerate() {
         if n > 0 {
             write!(out, "{row_rule}")?;
@@ -199,8 +284,9 @@ pub fn render(rs: &ResultSet, format: Format, out: &mut dyn Write) -> io::Result
         .iter()
         .map(|r| {
             r.iter()
-                .map(|v| {
-                    let t = clean(&display(v));
+                .enumerate()
+                .map(|(i, v)| {
+                    let t = clean(&cell(rs, i, v));
                     Cell {
                         text: if markdown { t.replace('|', "\\|") } else { t },
                         right: v.is_numeric(),
@@ -425,6 +511,8 @@ mod tests {
             type_name: Some(t.into()),
             primary_key: pk,
             boolean,
+            json: false,
+            foreign_key: None,
         };
         ResultSet {
             columns: vec!["id".into(), "name".into(), "ok".into()],
@@ -492,10 +580,82 @@ mod tests {
     }
 
     #[test]
-    fn long_text_is_truncated() {
-        let r = rs("c", vec![Value::Text("x".repeat(100))]);
+    fn long_text_is_not_truncated() {
+        let long = "x".repeat(100);
+        let r = rs("c", vec![Value::Text(long.clone())]);
         let s = render_to_string(&r, Format::Ascii);
-        let cell = format!("{}…", "x".repeat(59));
-        assert!(s.contains(&cell) && !s.contains(&"x".repeat(60)), "{s}");
+        assert!(s.contains(&long) && !s.contains('…'), "{s}");
+    }
+
+    #[test]
+    fn key_values_take_the_color_of_their_header_mark() {
+        use crate::client::{ColumnMeta, ForeignKey};
+        use nu_ansi_term::{Color, Style};
+        let fk = ForeignKey {
+            column: "user_id".into(),
+            ref_table: "users".into(),
+            ref_column: "id".into(),
+        };
+        let pk = ColumnMeta {
+            primary_key: true,
+            ..Default::default()
+        };
+        let fkm = ColumnMeta {
+            foreign_key: Some(fk),
+            ..Default::default()
+        };
+        let v = Value::Integer(1);
+        assert_eq!(
+            super::value_style(&v, Some(&pk)),
+            Some(Style::new().fg(Color::Fixed(214)))
+        );
+        assert_eq!(
+            super::value_style(&v, Some(&fkm)),
+            Some(Style::new().fg(Color::Cyan))
+        );
+        assert_eq!(
+            super::value_style(&v, None),
+            Some(Style::new().fg(Color::Magenta))
+        );
+    }
+
+    #[test]
+    fn stacked_header_flags_keys() {
+        use crate::client::ColumnMeta;
+        let m = |t: &str, pk, fk: bool| ColumnMeta {
+            type_name: Some(t.into()),
+            primary_key: pk,
+            foreign_key: fk.then(|| crate::client::ForeignKey {
+                column: "user_id".into(),
+                ref_table: "users".into(),
+                ref_column: "id".into(),
+            }),
+            ..Default::default()
+        };
+        let r = ResultSet {
+            columns: vec!["id".into(), "user_id".into(), "note".into()],
+            rows: vec![vec![
+                Value::Integer(1),
+                Value::Integer(2),
+                Value::Text("x".into()),
+            ]],
+            meta: vec![
+                m("integer", true, false),
+                m("integer", false, true),
+                m("text", false, false),
+            ],
+        };
+        let mut out = Vec::new();
+        super::render_stacked(&r, false, &mut out).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        let types = s.lines().nth(2).unwrap();
+        assert!(
+            types.contains("integer PK") && types.contains("integer FK"),
+            "{s}"
+        );
+        assert!(
+            !types.contains("text PK") && !types.contains("text FK"),
+            "{s}"
+        );
     }
 }

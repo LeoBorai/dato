@@ -198,6 +198,7 @@ impl PsqlClient {
         sources: &[(Option<u32>, Option<i16>)],
     ) -> Vec<ColumnMeta> {
         let mut keys: std::collections::HashMap<u32, Vec<i16>> = Default::default();
+        let mut refs: std::collections::HashMap<u32, Vec<(i16, ForeignKey)>> = Default::default();
         types
             .iter()
             .zip(sources)
@@ -209,13 +210,54 @@ impl PsqlClient {
                         .contains(n),
                     _ => false,
                 };
+                let foreign_key = match (oid, attnum) {
+                    (Some(oid), Some(n)) if *oid != 0 => refs
+                        .entry(*oid)
+                        .or_insert_with(|| self.foreign_key_attnums(*oid))
+                        .iter()
+                        .find(|(at, _)| at == n)
+                        .map(|(_, fk)| fk.clone()),
+                    _ => None,
+                };
                 ColumnMeta {
                     type_name: Some(ty.name().to_string()),
                     primary_key,
                     boolean: *ty == Type::BOOL,
+                    json: *ty == Type::JSON || *ty == Type::JSONB,
+                    foreign_key,
                 }
             })
             .collect()
+    }
+
+    /// The columns of the table that are part of a foreign key, by attribute
+    /// number, with what each references.
+    fn foreign_key_attnums(&mut self, oid: u32) -> Vec<(i16, ForeignKey)> {
+        self.client
+            .query(
+                "SELECT k.attnum::int2, c.confrelid::regclass::text, ra.attname::text, a.attname::text \
+                 FROM pg_constraint c \
+                 CROSS JOIN LATERAL unnest(c.conkey, c.confkey) AS k(attnum, ref_attnum) \
+                 JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.ref_attnum \
+                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum \
+                 WHERE c.contype = 'f' AND c.conrelid = $1",
+                &[&oid],
+            )
+            .map(|rows| {
+                rows.iter()
+                    .map(|r| {
+                        (
+                            r.get::<_, i16>(0),
+                            ForeignKey {
+                                column: r.get::<_, String>(3),
+                                ref_table: r.get::<_, String>(1),
+                                ref_column: r.get::<_, String>(2),
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn primary_key_attnums(&mut self, oid: u32) -> Vec<i16> {

@@ -92,7 +92,8 @@ pub fn run(session: &mut Session) {
             .iter()
             .map(|c| WelcomeItem {
                 name: c.name.clone(),
-                detail: c.detail(),
+                database: c.database(),
+                endpoint: c.endpoint(),
                 server: c.server(),
                 tag: c.tag,
             })

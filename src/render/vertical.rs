@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use unicode_width::UnicodeWidthStr;
 
-use super::display;
+use super::cell;
 use crate::client::ResultSet;
 
 pub fn render(rs: &ResultSet, out: &mut dyn Write) -> io::Result<()> {
@@ -20,9 +20,9 @@ pub fn render(rs: &ResultSet, out: &mut dyn Write) -> io::Result<()> {
             "*************************** {}. row ***************************",
             i + 1
         )?;
-        for (c, v) in rs.columns.iter().zip(row) {
+        for (col, (c, v)) in rs.columns.iter().zip(row).enumerate() {
             let gap = width - UnicodeWidthStr::width(c.as_str());
-            writeln!(out, "{c}{} | {}", " ".repeat(gap), display(v))?;
+            writeln!(out, "{c}{} | {}", " ".repeat(gap), cell(rs, col, v))?;
         }
     }
     Ok(())

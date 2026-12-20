@@ -6,7 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::server::Server;
 use crate::store::Tag;
-use crate::ui::{Line, Step, Widget, is_cancel, server_color, tag_color};
+use crate::ui::{Line, Step, Widget, is_cancel, server_color, server_title, tag_color};
 
 const LOGO: &str = "\
 ██████╗  █████╗ ████████╗ ██████╗
@@ -43,8 +43,10 @@ fn gradient_line(text: &str, width: usize) -> Line {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WelcomeItem {
     pub name: String,
-    /// `user@host:port` or a file.
-    pub detail: String,
+    /// The database's name, or the file for SQLite.
+    pub database: String,
+    /// `host:port` and the user; `None` for a file.
+    pub endpoint: Option<(String, String)>,
     pub server: Server,
     pub tag: Option<Tag>,
 }
@@ -174,20 +176,28 @@ impl Welcome {
             .items
             .iter()
             .enumerate()
-            .map(|(i, item)| {
+            .flat_map(|(i, item)| {
                 let i = i + 1;
-                let mut line = Line::styled(text(i), marker(i));
-                line.push(Style::new().fg(server_color(item.server)), "●");
-                line.push(text(i), format!(" {} ", item.name));
-                line.push(
-                    Style::new().fg(Color::DarkGray),
-                    format!("({})", item.detail),
+                // The kind and the database, then where and as whom.
+                let dim = Style::new().fg(Color::DarkGray);
+                let mut first = Line::styled(text(i), marker(i));
+                first.push(Style::new().fg(server_color(item.server)), "●");
+                first.push(
+                    text(i),
+                    format!(" {} {}", server_title(item.server), item.database),
                 );
+                if item.name != item.database {
+                    first.push(dim, format!(" ({})", item.name));
+                }
                 if let Some(tag) = item.tag {
                     let style = Style::new().fg(tag_color(tag));
-                    line.push(style, format!(" [{}]", tag.name()));
+                    first.push(style, format!(" [{}]", tag.name()));
                 }
-                line
+                let second = match &item.endpoint {
+                    Some((at, user)) => format!("    {at} · {user}"),
+                    None => "    local file".to_string(),
+                };
+                vec![first, Line::styled(dim, second)]
             })
             .collect();
         width = saved
@@ -225,7 +235,8 @@ mod tests {
     fn item(name: &str, server: Server) -> WelcomeItem {
         WelcomeItem {
             name: name.into(),
-            detail: "username@localhost:5432".into(),
+            database: "shop".into(),
+            endpoint: Some(("localhost:5432".into(), "username".into())),
             server,
             tag: None,
         }
@@ -245,12 +256,10 @@ mod tests {
         let s = screen(&w);
         assert!(s.starts_with("██████╗  █████╗"), "{s}");
         assert!(s.contains("> + Create a new connection"), "{s}");
-        assert!(
-            s.contains("  ● shopify-database (username@localhost:5432)"),
-            "{s}"
-        );
+        assert!(s.contains("  ● PostgreSQL shop (shopify-database)"), "{s}");
+        assert!(s.contains("    localhost:5432 · username"), "{s}");
         // The box is rectangular.
-        let widths: Vec<_> = w.render()[7..11].iter().map(|l| l.text().width()).collect();
+        let widths: Vec<_> = w.render()[7..13].iter().map(|l| l.text().width()).collect();
         assert!(widths.windows(2).all(|p| p[0] == p[1]), "{widths:?}\n{s}");
     }
 

@@ -9,7 +9,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::str::FromStr;
 
-use crate::client::{ResultSet, Value};
+use crate::client::{ColumnMeta, ResultSet, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Format {
@@ -91,6 +91,50 @@ pub fn render_to_string_with(rs: &ResultSet, format: Format, colors: bool) -> St
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// The default table with column types stacked under the names.
+pub fn stacked_table(rs: &ResultSet, colors: bool) -> String {
+    let mut buf = Vec::new();
+    table::render_stacked(rs, colors, &mut buf).expect("writing to a Vec cannot fail");
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// A cell as the viewer shows it in full.
+pub struct CellText {
+    /// The value as stored.
+    pub raw: String,
+    /// The document pretty-printed, when the value is JSON.
+    pub pretty: Option<String>,
+}
+
+/// The cell at `row`, `col`: its text, and its pretty-printed form when it is
+/// a JSON document (a `JSON`/`JSONB` column, or text that holds an object or
+/// an array).
+pub fn cell_text(rs: &ResultSet, row: usize, col: usize) -> Option<CellText> {
+    let v = rs.rows.get(row)?.get(col)?;
+    let raw = match v {
+        Value::Null => "<null>".to_string(),
+        other => plain(other),
+    };
+    let parsed = match v {
+        Value::Text(t) if meta_of(rs, col).is_some_and(|m| m.json) => {
+            serde_json::from_str::<serde_json::Value>(t).ok()
+        }
+        Value::Text(t) if t.trim_start().starts_with(['{', '[']) => {
+            serde_json::from_str::<serde_json::Value>(t)
+                .ok()
+                .filter(|j| j.is_object() || j.is_array())
+        }
+        _ => None,
+    };
+    let pretty = parsed.and_then(|j| serde_json::to_string_pretty(&j).ok());
+    Some(CellText { raw, pretty })
+}
+
+/// Row `i` as a pretty-printed JSON object.
+pub fn row_json(rs: &ResultSet, i: usize) -> Option<String> {
+    json::row_to_string(rs, i)
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -105,6 +149,27 @@ fn plain(v: &Value) -> String {
         Value::Text(t) => t.clone(),
         Value::Blob(b) => format!("x'{}'", hex(b)),
     }
+}
+
+/// Metadata of column `i`, when the source gave it for every column.
+fn meta_of(rs: &ResultSet, i: usize) -> Option<&ColumnMeta> {
+    rs.meta.get(i).filter(|_| rs.meta.len() == rs.columns.len())
+}
+
+/// The document in a `JSON`/`JSONB` cell, when it parses.
+fn json_of(v: &Value, meta: Option<&ColumnMeta>) -> Option<serde_json::Value> {
+    match v {
+        Value::Text(t) if meta.is_some_and(|m| m.json) => serde_json::from_str(t).ok(),
+        _ => None,
+    }
+}
+
+/// Text for a cell in the table and vertical formats: `JSON` columns show
+/// their document on one line.
+fn cell(rs: &ResultSet, i: usize, v: &Value) -> String {
+    json_of(v, meta_of(rs, i))
+        .and_then(|j| serde_json::to_string(&j).ok())
+        .unwrap_or_else(|| display(v))
 }
 
 /// Text for a value in the table and vertical formats.
