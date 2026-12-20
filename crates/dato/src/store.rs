@@ -298,11 +298,8 @@ pub fn default_name(opts: &ConnectOptions) -> String {
             .as_deref()
             .and_then(|p| std::path::Path::new(p).file_name())
             .map_or_else(|| "memory".into(), |f| f.to_string_lossy().into_owned()),
-        ConnectOptions::File(o) => o
-            .paths
-            .first()
-            .and_then(|p| std::path::Path::new(p).file_stem())
-            .map_or_else(|| "files".into(), |f| f.to_string_lossy().into_owned()),
+        // Any file can be loaded later, so no file name describes it.
+        ConnectOptions::File(_) => "files".into(),
         ConnectOptions::MySql(o) => o.database.clone().unwrap_or_else(|| o.host.clone()),
         ConnectOptions::Psql(o) => o.dbname.clone().unwrap_or_else(|| o.host.clone()),
     }

@@ -114,10 +114,22 @@ impl ConnectWizard {
     fn start_fields(&mut self, server: Server) {
         let mut specs = server.fields();
         let has_password = specs.iter().any(|s| s.secret);
-        specs.push(Field {
-            placeholder: "auto",
-            ..Field::text("name", "Connection name", "")
-        });
+        if server == Server::File {
+            // Any file can be loaded into the session later, so no file name
+            // describes it: it is named first, and the name is required.
+            specs.insert(
+                0,
+                Field {
+                    placeholder: "e.g. sales",
+                    ..Field::text("name", "Connection name", "")
+                },
+            );
+        } else {
+            specs.push(Field {
+                placeholder: "auto",
+                ..Field::text("name", "Connection name", "")
+            });
+        }
         specs.push(Field::choice("tag", "Environment tag", TAGS, "none"));
         specs.push(Field::choice(
             "safeguard",
@@ -249,6 +261,10 @@ impl Widget for ConnectWizard {
                         Some(values.get("name").trim().to_string()).filter(|n| !n.is_empty());
                     let editing = self.editing.as_ref();
                     let built = server.build(&values).and_then(|opts| match &name {
+                        None if *server == Server::File => Err(FieldError {
+                            key: "name",
+                            message: "a file connection needs a name".into(),
+                        }),
                         Some(n) if editing.is_some_and(|e| e.taken.contains(n)) => {
                             Err(FieldError {
                                 key: "name",
@@ -475,12 +491,20 @@ impl ConnectWizard {
                 ));
             }
             Stage::Fields {
+                server,
                 specs,
                 fields,
                 current,
-                ..
             } => {
-                if let Some(text) = describe(specs[*current].key) {
+                let key = specs[*current].key;
+                let text = match (key, *server) {
+                    ("name", Server::File) => Some(
+                        "Files can be loaded into the session at any time, so a file name \
+                         would not describe it. Name it after what you analyze.",
+                    ),
+                    _ => describe(key),
+                };
+                if let Some(text) = text {
                     out.extend(paragraph(Style::new(), text, width, 0));
                     out.push(Line::default());
                 }
@@ -781,6 +805,39 @@ mod tests {
         assert!(lines.iter().all(|l| l.text().chars().count() == width));
         assert!(screen(&w).matches('x').count() == 150);
         assert!(wrap_words("aaa bbb ccc", 7) == ["aaa bbb", "ccc"]);
+    }
+
+    #[test]
+    fn a_file_connection_is_named_first_and_the_name_is_required() {
+        let file = [
+            key(KeyCode::Down),
+            key(KeyCode::Down),
+            key(KeyCode::Down),
+            enter(),
+        ];
+        let mut w = ConnectWizard::new();
+        feed(&mut w, file);
+        let s = screen(&w);
+        assert!(
+            s.contains("Connection name") && s.contains("e.g. sales"),
+            "{s}"
+        );
+        assert!(s.contains("would not describe it"), "{s}");
+        // An empty name is refused at the end, going back to it.
+        let rest = [enter()]
+            .into_iter()
+            .chain(typed("data.csv"))
+            .chain(std::iter::repeat_n(enter(), 3));
+        assert_eq!(feed(&mut w, rest), Step::Continue);
+        let s = screen(&w);
+        assert!(s.contains("a file connection needs a name"), "{s}");
+        // Typing one finishes.
+        feed(&mut w, typed("sales"));
+        let Step::Done(done) = feed(&mut w, std::iter::repeat_n(enter(), 4)) else {
+            panic!("{}", screen(&w))
+        };
+        assert_eq!(done.name.as_deref(), Some("sales"));
+        assert_eq!(done.opts, ConnectOptions::file(["data.csv"]));
     }
 
     #[test]
