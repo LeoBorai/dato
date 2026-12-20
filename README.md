@@ -185,15 +185,20 @@ MySQL and PostgreSQL would commit it.
 
 ## Key bindings
 
-The shell has three numbered panels: **[1]** the command/query editor, **[2]** the results and
-**[3]** the logs of the statements run. Alt+1, Alt+2 and Alt+3 focus them from anywhere (plain
-`1`, `2`, `3` from the results or the logs), and clicking a panel does too.
+The shell has three numbered panels: **[1]** the editor, for SQL, **[2]** the results and
+**[3]** the console, for the commands that start with `\` (`\d`, `\T csv`, `\connect`...; `help`
+and `quit` work too). Alt+1, Alt+2 and Alt+3 focus them from anywhere (plain `1`, `2`, `3` from the
+results), and clicking a panel does too. The top row is split evenly between the editor and the
+console; the one with the focus takes 70% of it and the other 30%.
+
+Suggestions follow the panel: the editor completes SQL (keywords, schemas, tables, columns) and the
+console completes commands and their arguments (formats, files, databases).
 
 | Key (editor) | Action |
 |---|---|
 | Enter | New line, keeping the indentation (accepts a suggestion when the list is open) |
 | Alt+Enter, F5, Ctrl+Enter | Run the statement (Ctrl+Enter needs a terminal with the kitty keyboard protocol) |
-| Ctrl+Up / Ctrl+Down (or Alt+Up / Alt+Down) | Earlier / later statements from the history |
+| Ctrl+Up / Ctrl+Down (or Alt+Up / Alt+Down) | Earlier / later statements from the history (Up/Down in the console) |
 | Tab | Complete keywords, schemas, tables, columns and commands |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl-J | New line (same as Enter) |
@@ -205,11 +210,12 @@ The shell has three numbered panels: **[1]** the command/query editor, **[2]** t
 | PageUp / PageDown | Scroll the results |
 | Esc | Focus the results |
 
-The logs panel (3) sits beside the editor, taking 30% of its row, and lists the statements run in
-this session, newest first, as `YYYY-MM-DD HH:MM │ statement`. Up/Down choose one and Enter loads it
-into the editor.
+The console lists the commands run in this session, newest next to its input line, as
+`YYYY-MM-DD HH:MM │ command`. Enter runs the line, Up/Down browse earlier commands, Tab completes (and takes the highlighted suggestion), and a
+backslash is added for you when you start typing. Commands are kept in `~/.dato/history` along with the
+editor's statements, each panel browsing only its own.
 
-The interactive shell is a full-screen app with two panels: the command/query panel and the logs on top (30% of
+The interactive shell is a full-screen app with three panels: the editor and the console on top (30% of
 the height) and the result of the statement on the bottom (70%). Running a statement focuses the results, which then take 80%; `1`, `Esc`, `i` or `q` bring the editor back to 30%. The query stays in
 its panel after it runs, so you can edit it and run it again; Ctrl-X clears it. F2 (or
 Ctrl-F) turns the query panel into a full-screen modal, and running a statement closes it.

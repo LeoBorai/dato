@@ -19,7 +19,7 @@ pub struct InputHistory {
 }
 
 impl InputHistory {
-    pub fn load(file: Option<PathBuf>) -> Self {
+    pub fn load_where(file: Option<PathBuf>, keep: fn(&str) -> bool) -> Self {
         let entries = file
             .as_ref()
             .and_then(|f| std::fs::read_to_string(f).ok())
@@ -27,6 +27,7 @@ impl InputHistory {
                 let all: Vec<String> = s
                     .lines()
                     .filter(|l| !l.is_empty())
+                    .filter(|l| keep(l))
                     .map(|l| l.replace(NEWLINE, "\n"))
                     .collect();
                 all[all.len().saturating_sub(KEPT)..].to_vec()
@@ -110,9 +111,9 @@ mod tests {
     fn saves_and_reloads_multiline_entries() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("history");
-        let mut h = InputHistory::load(Some(file.clone()));
+        let mut h = InputHistory::load_where(Some(file.clone()), |_| true);
         h.push("select a,\nb from t;");
-        let again = InputHistory::load(Some(file));
+        let again = InputHistory::load_where(Some(file), |_| true);
         assert_eq!(again.entries, ["select a,\nb from t;"]);
     }
 }

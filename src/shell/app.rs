@@ -131,21 +131,28 @@ enum Focus {
     Editor,
     /// Panel 2.
     Results,
-    /// Panel 3.
-    Logs,
+    /// Panel 3: the commands, run with a backslash.
+    Console,
 }
 
-/// A statement that was run.
-struct LogEntry {
+/// A command that was run in the console.
+struct ConsoleEntry {
     /// `YYYY-MM-DD HH:MM`, local time.
     when: String,
-    sql: String,
+    command: String,
 }
 
-/// Statements kept in the log.
-const LOG_KEPT: usize = 500;
-/// Width of the log panel, in percent of the top row.
-const LOG_SHARE: u16 = 30;
+/// Commands kept in the console.
+const CONSOLE_KEPT: usize = 500;
+/// Width of the panel that has the focus, and of the other, in percent of
+/// the top row; with neither focused they split it evenly.
+const ACTIVE_SHARE: u16 = 70;
+const IDLE_SHARE: u16 = 30;
+
+/// Whether the text is a command, run in the console, and not a statement.
+fn is_command(text: &str) -> bool {
+    text.trim_start().starts_with('\\')
+}
 
 /// Suggestions below the editor's cursor.
 struct Menu {
@@ -283,11 +290,17 @@ struct App {
     notice: Option<String>,
     /// A page is being read; nothing else may start meanwhile.
     loading: bool,
-    /// Statements run in this session; the selected one counts from the newest.
-    logs: Vec<LogEntry>,
-    log_sel: usize,
-    log_top: usize,
-    logs_area: Rect,
+    /// Commands run in this session, oldest first.
+    console: Vec<ConsoleEntry>,
+    console_area: Rect,
+    /// What the console panel keeps while the editor's state is in `input`
+    /// and the rest, and the other way round while a console key is handled.
+    console_input: Buffer,
+    console_history: InputHistory,
+    console_undo: Vec<(String, usize)>,
+    console_redo: Vec<(String, usize)>,
+    console_typing: bool,
+    console_left: usize,
     /// Width of the line numbers beside the query, with their space.
     gutter_w: u16,
     /// For Ctrl+Z / Ctrl+Y: text and cursor before each edit.
@@ -304,7 +317,7 @@ impl App {
             results: Vec::new(),
             shown: 0,
             input: Buffer::default(),
-            history: InputHistory::load(paths::history_file()),
+            history: InputHistory::load_where(paths::history_file(), |e| !is_command(e)),
             menu: None,
             focus: Focus::Editor,
             // `w` wraps wide tables to the panel.
@@ -327,10 +340,14 @@ impl App {
             body_y: 0,
             notice: None,
             loading: false,
-            logs: Vec::new(),
-            log_sel: 0,
-            log_top: 0,
-            logs_area: Rect::default(),
+            console: Vec::new(),
+            console_area: Rect::default(),
+            console_input: Buffer::default(),
+            console_history: InputHistory::load_where(paths::history_file(), is_command),
+            console_undo: Vec::new(),
+            console_redo: Vec::new(),
+            console_typing: false,
+            console_left: 0,
             gutter_w: 3,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -368,13 +385,9 @@ impl App {
 
     /// A left click: focuses the panel under it, and selects the row or log there.
     fn click(&mut self, at: Position) {
-        if self.logs_area.contains(at) {
-            self.focus = Focus::Logs;
+        if self.console_area.contains(at) {
+            self.focus = Focus::Console;
             self.menu = None;
-            let k = (at.y.saturating_sub(self.logs_area.y + 1)) as usize + self.log_top;
-            if k < self.logs.len() {
-                self.log_sel = k;
-            }
         } else if self.editor_area.contains(at) {
             self.focus = Focus::Editor;
         } else if self.results_area.contains(at) {
@@ -558,33 +571,42 @@ impl App {
         .areas(area);
         self.draw_header(f, header);
         self.results_area = Rect::default();
-        self.logs_area = Rect::default();
+        self.console_area = Rect::default();
         self.editor_area = body;
         if self.modal {
             self.draw_editor(f, body);
-            self.draw_menu(f, body);
+            self.draw_editor_menu(f, body);
         } else {
             let percent = match self.focus {
                 Focus::Results => EDITOR_SHARE_RESULTS,
-                Focus::Editor | Focus::Logs => EDITOR_SHARE,
+                Focus::Editor | Focus::Console => EDITOR_SHARE,
             };
             let share = (body.height * percent / 100)
                 .max(3)
                 .min(body.height.saturating_sub(3));
             let [top, results] =
                 Layout::vertical([Constraint::Length(share), Constraint::Min(1)]).areas(body);
-            let [editor, logs] = Layout::horizontal([
-                Constraint::Percentage(100 - LOG_SHARE),
-                Constraint::Percentage(LOG_SHARE),
+            let editor_share = match self.focus {
+                Focus::Editor => ACTIVE_SHARE,
+                Focus::Console => IDLE_SHARE,
+                Focus::Results => 50,
+            };
+            let [editor, console] = Layout::horizontal([
+                Constraint::Percentage(editor_share),
+                Constraint::Percentage(100 - editor_share),
             ])
             .areas(top);
             self.editor_area = editor;
-            self.logs_area = logs;
+            self.console_area = console;
             self.results_area = results;
             self.draw_results(f, results);
-            self.draw_logs(f, logs);
+            self.draw_console(f, console);
             self.draw_editor(f, editor);
-            self.draw_menu(f, editor);
+            if self.focus == Focus::Console {
+                self.draw_console_menu(f);
+            } else {
+                self.draw_editor_menu(f, editor);
+            }
         }
         self.draw_footer(f, footer);
         if self.confirm_quit {
@@ -746,65 +768,83 @@ impl App {
         }
     }
 
-    /// The statements run so far, newest first: when, a divider, the SQL.
-    fn draw_logs(&mut self, f: &mut Frame, area: Rect) {
+    /// The commands run so far, the newest next to the input line at the bottom.
+    fn draw_console(&mut self, f: &mut Frame, area: Rect) {
         let dim = Style::default().fg(Color::DarkGray);
-        let outer = self.panel(" [3] Logs ".into(), self.focus == Focus::Logs);
+        let outer = self.panel(" [3] Console ".into(), self.focus == Focus::Console);
         let inner = outer.inner(area);
         f.render_widget(outer, area);
-        let height = inner.height as usize;
-        let width = inner.width as usize;
-        if self.logs.is_empty() {
-            f.render_widget(Paragraph::new(Line::styled("No queries yet", dim)), inner);
+        if inner.height == 0 {
             return;
         }
-        self.log_sel = self.log_sel.min(self.logs.len() - 1);
-        if self.log_sel < self.log_top {
-            self.log_top = self.log_sel;
-        } else if self.log_sel >= self.log_top + height {
-            self.log_top = self.log_sel + 1 - height;
-        }
+        let width = inner.width as usize;
+        let history_h = inner.height as usize - 1;
         let stamp = "0000-00-00 00:00".len();
-        let with_time = width > stamp + 3;
-        let rows: Vec<Line> = self
-            .logs
+        let with_time = width > stamp + 3 + 4;
+        let shown: Vec<Line> = self
+            .console
             .iter()
             .rev()
-            .enumerate()
-            .skip(self.log_top)
-            .take(height)
-            .map(|(k, entry)| {
-                let sql = entry.sql.split_whitespace().collect::<Vec<_>>().join(" ");
-                let room = width.saturating_sub(if with_time { stamp + 3 } else { 0 });
-                let cut: String = sql.chars().take(room).collect();
-                let cut = if cut.chars().count() < sql.chars().count() && room > 1 {
-                    format!("{}…", cut.chars().take(room - 1).collect::<String>())
-                } else {
-                    cut
-                };
+            .take(history_h)
+            .rev()
+            .map(|entry| {
                 let mut spans = Vec::new();
                 if with_time {
                     spans.push(Span::styled(entry.when.clone(), dim));
                     spans.push(Span::styled(" │ ", dim));
                 }
-                spans.push(Span::raw(cut));
-                let line = Line::from(spans);
-                if k == self.log_sel && self.focus == Focus::Logs {
-                    line.style(Style::default().bg(Color::Indexed(238)))
-                } else {
-                    line
-                }
+                spans.push(Span::raw(entry.command.replace('\n', " ")));
+                Line::from(spans)
             })
             .collect();
-        f.render_widget(Paragraph::new(rows), inner);
+        let count = shown.len();
+        f.render_widget(
+            Paragraph::new(shown),
+            Rect::new(
+                inner.x,
+                inner.y + (history_h - count) as u16,
+                inner.width,
+                count as u16,
+            ),
+        );
+
+        let prompt = 2u16.min(inner.width);
+        let line = Rect::new(
+            inner.x + prompt,
+            inner.y + inner.height - 1,
+            inner.width - prompt,
+            1,
+        );
+        f.render_widget(
+            Paragraph::new(Line::styled("> ", dim)),
+            Rect::new(inner.x, line.y, prompt, 1),
+        );
+        let (_, col) = self.console_input.position();
+        let room = line.width as usize;
+        if col < self.console_left {
+            self.console_left = col;
+        } else if room > 0 && col >= self.console_left + room {
+            self.console_left = col + 1 - room;
+        }
+        f.render_widget(
+            Paragraph::new(self.console_input.text().to_string())
+                .scroll((0, self.console_left as u16)),
+            line,
+        );
+        if self.focus == Focus::Console {
+            f.set_cursor_position(Position::new(
+                line.x + (col - self.console_left) as u16,
+                line.y,
+            ));
+        }
     }
 
     fn draw_editor(&mut self, f: &mut Frame, area: Rect) {
         let dim = Style::default().fg(Color::DarkGray);
         let title = if self.modal {
-            " [1] Command/Query · full screen (F2 to close) "
+            " [1] Editor · full screen (F2 to close) "
         } else {
-            " [1] Command/Query "
+            " [1] Editor "
         };
         let outer = self.panel(title.to_string(), self.focus == Focus::Editor);
         let inner = outer.inner(area);
@@ -868,20 +908,52 @@ impl App {
         } else if self.focus == Focus::Results {
             let wrap = if self.wrapped { "w unwrap" } else { "w wrap" };
             format!(
-                "[2] Results · ↑/↓ row · Cmd+C/c copy row as JSON · C copy all · ←/→ scroll · [ ] result · {wrap} · Ctrl+←/→ page · [1] editor · [3] logs"
+                "[2] Results · ↑/↓ row · Cmd+C/c copy row as JSON · C copy all · ←/→ scroll · [ ] result · {wrap} · Ctrl+←/→ page · [1] editor · [3] console"
             )
-        } else if self.focus == Focus::Logs {
-            "[3] Logs · ↑/↓ choose · Enter load into the editor · [1] editor · [2] results"
+        } else if self.focus == Focus::Console {
+            "[3] Console · Enter run command · ↑/↓ history · Tab complete · Ctrl-X clear · [1] editor · [2] results · Ctrl-C quit"
                 .to_string()
         } else {
-            "[1] Editor · Alt+Enter/F5 run · Ctrl+↑/↓ history · Ctrl-D delete line · Ctrl-X clear · Tab complete · F2 full screen · Ctrl-O $EDITOR · Alt+2 results · Alt+3 logs · Ctrl-C quit".to_string()
+            "[1] Editor · Alt+Enter/F5 run · Ctrl+↑/↓ history · Ctrl-D delete line · Ctrl-X clear · Tab complete · F2 full screen · Ctrl-O $EDITOR · Alt+2 results · Alt+3 console · Ctrl-C quit".to_string()
         };
         f.render_widget(Paragraph::new(Line::styled(text, dim)), area);
     }
 
     /// Suggestions for the text at the cursor: under its line when there is
     /// room, above it otherwise.
-    fn draw_menu(&self, f: &mut Frame, editor: Rect) {
+    fn draw_editor_menu(&self, f: &mut Frame, editor: Rect) {
+        let (row, _) = self.input.position();
+        self.draw_menu(
+            f,
+            &self.input,
+            editor.x + 1 + self.gutter_w,
+            editor.y + 1 + (row - self.editor_top) as u16,
+            self.editor_left,
+        );
+    }
+
+    fn draw_console_menu(&self, f: &mut Frame) {
+        let inner = Rect::new(
+            self.console_area.x + 1,
+            self.console_area.y + 1,
+            self.console_area.width.saturating_sub(2),
+            self.console_area.height.saturating_sub(2),
+        );
+        if inner.height == 0 {
+            return;
+        }
+        self.draw_menu(
+            f,
+            &self.console_input,
+            inner.x + 2,
+            inner.y + inner.height - 1,
+            self.console_left,
+        );
+    }
+
+    /// The suggestions under the cursor line at `cursor_y`; `text_x` is the
+    /// screen column of the text's first column, `left` how far it is scrolled.
+    fn draw_menu(&self, f: &mut Frame, input: &Buffer, text_x: u16, cursor_y: u16, left: usize) {
         let Some(menu) = &self.menu else { return };
         let screen = f.area();
         let name_w = menu
@@ -891,17 +963,15 @@ impl App {
             .max()
             .unwrap_or(0);
         let width = (name_w + 12).clamp(24, 60).min(screen.width as usize) as u16;
-        let (row, _) = self.input.position();
-        let before = &self.input.text()[..self.input.cursor()];
+        let before = &input.text()[..input.cursor()];
         let line_from = before.rfind('\n').map_or(0, |i| i + 1);
         let start = menu.start.clamp(line_from, before.len());
         let start_col = UnicodeWidthStr::width(&before[line_from..start]);
-        let x = (editor.x + 1 + self.gutter_w + start_col as u16)
-            .saturating_sub(self.editor_left as u16)
+        let x = (text_x + start_col as u16)
+            .saturating_sub(left as u16)
             .min(screen.width.saturating_sub(width));
 
         let want = menu.items.len().min(MENU_ROWS) as u16 + 2;
-        let cursor_y = editor.y + 1 + (row - self.editor_top) as u16;
         let below_room = screen.bottom().saturating_sub(cursor_y + 2);
         let rect = if below_room >= want.min(5) {
             Rect::new(x, cursor_y + 1, width, want.min(below_room))
@@ -979,7 +1049,7 @@ impl App {
         match self.focus {
             Focus::Editor => self.on_editor_key(screen, key),
             Focus::Results => self.on_results_key(screen, key),
-            Focus::Logs => self.on_logs_key(key),
+            Focus::Console => self.on_console_key(screen, key),
         }
     }
 
@@ -988,36 +1058,62 @@ impl App {
         self.focus = match digit {
             '1' => Focus::Editor,
             '2' => Focus::Results,
-            _ => Focus::Logs,
+            _ => Focus::Console,
         };
         if self.focus != Focus::Editor {
             self.modal = false;
         }
     }
 
-    fn on_logs_key(&mut self, key: KeyEvent) -> bool {
-        let last = self.logs.len().saturating_sub(1);
-        let page = self.logs_area.height.saturating_sub(3).max(1) as usize;
+    /// Exchanges the editor's state with the console's, so the editing keys,
+    /// history and suggestions work on whichever panel has the focus.
+    fn swap_console(&mut self) {
+        std::mem::swap(&mut self.input, &mut self.console_input);
+        std::mem::swap(&mut self.history, &mut self.console_history);
+        std::mem::swap(&mut self.undo, &mut self.console_undo);
+        std::mem::swap(&mut self.redo, &mut self.console_redo);
+        std::mem::swap(&mut self.typing, &mut self.console_typing);
+    }
+
+    fn on_console_key(&mut self, screen: &mut Screen, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
-            KeyCode::Char(c @ '1'..='3') => self.focus_panel(c),
-            KeyCode::Char('q' | 'i') | KeyCode::Esc => self.focus = Focus::Editor,
-            KeyCode::Up | KeyCode::Char('k') => self.log_sel = self.log_sel.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.log_sel = (self.log_sel + 1).min(last),
-            KeyCode::PageUp => self.log_sel = self.log_sel.saturating_sub(page),
-            KeyCode::PageDown => self.log_sel = (self.log_sel + page).min(last),
-            KeyCode::Char('g') | KeyCode::Home => self.log_sel = 0,
-            KeyCode::Char('G') | KeyCode::End => self.log_sel = last,
-            KeyCode::Enter => {
-                if let Some(entry) = self.logs.iter().rev().nth(self.log_sel) {
-                    let sql = entry.sql.clone();
-                    self.snapshot();
-                    self.input.set(&sql);
-                    self.focus = Focus::Editor;
+            // One line, run with Enter; the editor's own chords stay there.
+            KeyCode::Enter => return self.submit_console(screen),
+            // Tab takes the suggestion, so Enter always runs what is typed.
+            KeyCode::Tab if self.menu.is_some() => {
+                if let Some(menu) = self.menu.take() {
+                    self.swap_console();
+                    self.accept(menu);
+                    self.swap_console();
                 }
+                return false;
+            }
+            KeyCode::F(2 | 5) => return false,
+            KeyCode::Char('f' | 'o' | 'j') if ctrl => return false,
+            KeyCode::Up | KeyCode::Down if self.menu.is_none() && !ctrl && !alt => {
+                self.swap_console();
+                self.recall(key.code == KeyCode::Up);
+                self.swap_console();
+                return false;
+            }
+            // Commands start with a backslash; no need to type it.
+            KeyCode::Char(c)
+                if !ctrl
+                    && !alt
+                    && c != '\\'
+                    && c != '.'
+                    && self.console_input.text().is_empty() =>
+            {
+                self.console_input.insert_char('\\');
             }
             _ => {}
         }
-        false
+        self.swap_console();
+        let quit = self.on_editor_key(screen, key);
+        self.swap_console();
+        quit
     }
 
     fn on_results_key(&mut self, screen: &mut Screen, key: KeyEvent) -> bool {
@@ -1273,6 +1369,15 @@ impl App {
             let cache = cache.read().unwrap();
             candidates(&cache, self.input.text(), self.input.cursor())
         };
+        // The editor suggests SQL and tables; the console, commands.
+        let console = self.focus == Focus::Console;
+        found.retain(|c| {
+            matches!(
+                c.kind,
+                Kind::Command | Kind::Format | Kind::File | Kind::Folder | Kind::Database
+            ) == console
+                || (!console && c.kind == Kind::Database)
+        });
         if !forced {
             if typed == Some(' ') {
                 found.retain(|c| c.kind == Kind::Format);
@@ -1299,7 +1404,7 @@ impl App {
 
     // ---- running statements ----
 
-    /// Returns whether to quit.
+    /// Runs the editor's statement. Returns whether to quit.
     fn submit(&mut self, screen: &mut Screen) -> bool {
         let text = self.input.text().to_string();
         self.menu = None;
@@ -1315,16 +1420,44 @@ impl App {
             }
             return false;
         }
-        self.history.push(&text);
-        self.logs.push(LogEntry {
-            when: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-            sql: text.clone(),
-        });
-        if self.logs.len() > LOG_KEPT {
-            self.logs.remove(0);
-        }
-        self.log_sel = 0;
         // The statement stays in the panel to be edited and run again.
+        let command = is_command(&text);
+        self.run_text(screen, text, command)
+    }
+
+    /// Runs the console's command. Returns whether to quit.
+    fn submit_console(&mut self, screen: &mut Screen) -> bool {
+        let text = self.console_input.text().trim().to_string();
+        self.menu = None;
+        self.console_input.clear();
+        self.console_history.reset();
+        if text.is_empty() {
+            return false;
+        }
+        // The words that are commands without a backslash.
+        let text = match text.as_str() {
+            "\\help" | "\\quit" | "\\exit" => text[1..].to_string(),
+            _ if text.starts_with(['\\', '.']) => text,
+            _ => format!("\\{text}"),
+        };
+        self.run_text(screen, text, true)
+    }
+
+    /// Runs a statement or command and shows what came back. Returns whether
+    /// to quit.
+    fn run_text(&mut self, screen: &mut Screen, text: String, command: bool) -> bool {
+        if command {
+            self.console_history.push(&text);
+            self.console.push(ConsoleEntry {
+                when: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                command: text.clone(),
+            });
+            if self.console.len() > CONSOLE_KEPT {
+                self.console.remove(0);
+            }
+        } else {
+            self.history.push(&text);
+        }
         self.begin(text.clone());
         self.modal = false;
 
