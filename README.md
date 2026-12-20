@@ -199,9 +199,8 @@ The shell has three numbered panels: **[1]** the command/query editor, **[2]** t
 | Ctrl-J | New line (same as Enter) |
 | Ctrl-O, or end the input with `\e` | Edit in `$VISUAL` / `$EDITOR` (default `vi`) |
 | F2, Ctrl-F | Panel 1 full screen, and back |
-| Ctrl-X | Clear the query |
 | Ctrl-C | Cancel a running query; otherwise ask to close and disconnect (Enter), press again to force quit |
-| Ctrl-D | Delete the current line |
+| Ctrl-D, Ctrl-X | Clear the editor (Ctrl+Z undoes it) |
 | PageUp / PageDown | Scroll the results |
 | Esc | Focus the results |
 

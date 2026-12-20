@@ -867,7 +867,7 @@ impl App {
             "[3] Logs · ↑/↓ choose · Enter load into the editor · [1] editor · [2] results"
                 .to_string()
         } else {
-            "[1] Editor · Alt+Enter/F5 run · Ctrl+↑/↓ history · Ctrl-D delete line · Tab complete · F2 full screen · Ctrl-O $EDITOR · Alt+2 results · Alt+3 logs · Ctrl-C quit".to_string()
+            "[1] Editor · Alt+Enter/F5 run · Ctrl+↑/↓ history · Ctrl-D clear · Tab complete · F2 full screen · Ctrl-O $EDITOR · Alt+2 results · Alt+3 logs · Ctrl-C quit".to_string()
         };
         f.render_widget(Paragraph::new(Line::styled(text, dim)), area);
     }
@@ -1092,11 +1092,8 @@ impl App {
         match key.code {
             KeyCode::Char('z') if ctrl => self.undo_edit(),
             KeyCode::Char('y') if ctrl => self.redo_edit(),
-            KeyCode::Char('d') if ctrl => {
-                self.input.delete_line();
-                self.menu = None;
-            }
-            KeyCode::Char('x') if ctrl => {
+            // Clears the whole editor; Ctrl+Z brings it back.
+            KeyCode::Char('d' | 'x') if ctrl => {
                 self.input.clear();
                 self.menu = None;
                 self.history.reset();
