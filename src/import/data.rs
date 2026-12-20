@@ -7,9 +7,12 @@ use crate::client::Client;
 use crate::server::Server;
 
 /// Most rows in one `INSERT`.
-const BATCH_ROWS: usize = 500;
-/// An `INSERT` stops growing past this size, well under MySQL's packet limit.
-const BATCH_BYTES: usize = 1 << 20;
+pub(crate) const BATCH_ROWS: usize = 500;
+/// Size at which an `INSERT` is closed and a new one started. Bounds wide rows
+/// (long text, blobs) that `BATCH_ROWS` alone would not. Checked after each row
+/// is added, so a statement can pass it by one row. Kept well under MySQL's
+/// default `max_allowed_packet` (4 MiB or more), above which the load fails.
+pub(crate) const BATCH_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Cell {

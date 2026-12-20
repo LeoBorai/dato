@@ -9,17 +9,12 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 use crate::client::{Client, ExportPlan, ExportTable, ResultSet, StatementResult, Value};
-use crate::import::data::{Cell, ColumnType, literal, quote_ident};
+use crate::import::data::{BATCH_BYTES, BATCH_ROWS, Cell, ColumnType, literal, quote_ident};
 use crate::import::{self, Cancel, FileFormat, ImportError as Error, Progress};
 use crate::server::Server;
 
 mod parquet;
 mod text;
-
-/// Most rows in one `INSERT`.
-const BATCH_ROWS: usize = 500;
-/// An `INSERT` stops growing past this size, well under MySQL's packet limit.
-const BATCH_BYTES: usize = 1 << 20;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
