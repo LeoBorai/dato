@@ -3,7 +3,7 @@
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Default, Clone)]
-pub struct Buffer {
+pub struct TextBuffer {
     text: String,
     /// Byte offset of the cursor, always on a character boundary.
     cursor: usize,
@@ -13,7 +13,7 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-impl Buffer {
+impl TextBuffer {
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -213,8 +213,8 @@ impl Buffer {
 mod tests {
     use super::*;
 
-    fn buf(text: &str) -> Buffer {
-        let mut b = Buffer::default();
+    fn buf(text: &str) -> TextBuffer {
+        let mut b = TextBuffer::default();
         b.set(text);
         b
     }

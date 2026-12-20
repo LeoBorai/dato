@@ -58,7 +58,7 @@ impl InputHistory {
     }
 
     /// The next older entry; `current` is kept as the draft on the first step.
-    pub fn previous(&mut self, current: &str) -> Option<&str> {
+    pub fn older(&mut self, current: &str) -> Option<&str> {
         let at = match self.at {
             None if self.entries.is_empty() => return None,
             None => {
@@ -73,7 +73,7 @@ impl InputHistory {
     }
 
     /// The next newer entry, or the draft after the newest.
-    pub fn next(&mut self) -> Option<&str> {
+    pub fn newer(&mut self) -> Option<&str> {
         let at = self.at?;
         if at + 1 < self.entries.len() {
             self.at = Some(at + 1);
@@ -99,12 +99,12 @@ mod tests {
         h.push("select 1;");
         h.push("select 2;");
         h.push("select 2;");
-        assert_eq!(h.previous("dra"), Some("select 2;"));
-        assert_eq!(h.previous("x"), Some("select 1;"));
-        assert_eq!(h.previous("x"), Some("select 1;"));
-        assert_eq!(h.next(), Some("select 2;"));
-        assert_eq!(h.next(), Some("dra"));
-        assert_eq!(h.next(), None);
+        assert_eq!(h.older("dra"), Some("select 2;"));
+        assert_eq!(h.older("x"), Some("select 1;"));
+        assert_eq!(h.older("x"), Some("select 1;"));
+        assert_eq!(h.newer(), Some("select 2;"));
+        assert_eq!(h.newer(), Some("dra"));
+        assert_eq!(h.newer(), None);
     }
 
     #[test]

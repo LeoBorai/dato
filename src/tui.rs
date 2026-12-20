@@ -312,7 +312,7 @@ pub(crate) fn connect(
 pub fn run(mut session: Session) -> i32 {
     session.set_prompter(Box::new(safeguard::Modals));
     session.set_progress(Box::new(progress::Bar::default()));
-    crate::shell::run(session)
+    crate::ui::pages::run(session)
 }
 
 /// The prompt's connection line, with colors, without the line break.

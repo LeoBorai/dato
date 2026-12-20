@@ -1,8 +1,12 @@
 //! Terminal UI components in atomic design, built on `crossterm`.
 //!
-//! - `atoms`: smallest interactive widgets (select list, text and password input).
-//! - `molecules`: atoms combined with a label and an error line.
-//! - `organisms`: complete flows built from molecules (the connect wizard).
+//! - `atoms`: the smallest pieces: inputs, the text buffer, the clipboard, token styles.
+//! - `molecules`: atoms that do one job together: a labeled field, the text editor,
+//!   the suggestion list, finding text.
+//! - `organisms`: complete pieces: the connect wizard, and the panels and dialogs
+//!   of the full-screen shell.
+//! - `templates`: where the organisms go on the screen.
+//! - `pages`: a template filled with live organisms and wired to the session.
 //!
 //! Every component is a [`Widget`]: a state machine that takes key events and
 //! renders lines. Components never touch the terminal themselves; [`term::run`]
@@ -12,6 +16,9 @@ pub mod atoms;
 pub mod form;
 pub mod molecules;
 pub mod organisms;
+pub mod pages;
+pub mod screen;
+pub mod templates;
 pub mod term;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
