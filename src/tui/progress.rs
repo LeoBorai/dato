@@ -39,8 +39,10 @@ impl Bar {
         if !err.is_terminal() || text == self.shown {
             return;
         }
-        // Back to the first column, write, and erase what is left of the old line.
-        let _ = write!(err, "\r{text}\x1b[K");
+        // The shell owns the screen: write on its bottom row (the footer), then
+        // put the cursor back.
+        let rows = crossterm::terminal::size().map_or(24, |(_, r)| r);
+        let _ = write!(err, "\x1b7\x1b[{rows};1H{text}\x1b[K\x1b8");
         let _ = err.flush();
         self.shown = text;
     }
@@ -59,7 +61,8 @@ impl Progress for Bar {
     fn clear(&mut self) {
         if !std::mem::take(&mut self.shown).is_empty() {
             let mut err = std::io::stderr();
-            let _ = write!(err, "\r\x1b[K");
+            let rows = crossterm::terminal::size().map_or(24, |(_, r)| r);
+            let _ = write!(err, "\x1b7\x1b[{rows};1H\x1b[K\x1b8");
             let _ = err.flush();
         }
     }

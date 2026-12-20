@@ -192,19 +192,24 @@ MySQL and PostgreSQL would commit it.
 | Tab | Complete keywords, schemas, tables, columns and commands |
 | Ctrl-O, or end the input with `\e` | Edit in `$VISUAL` / `$EDITOR` (default `vi`) |
 | Ctrl-C | Cancel a running query, or clear the input |
+| Ctrl-J | Add a line |
+| Up / Down | Move between lines; on the first or last line, browse earlier queries |
 | Ctrl-D | Exit |
+| PageUp / PageDown, mouse wheel | Scroll the results |
+| Esc | Focus the results (`i`, `q` or Esc go back to the query) |
 
-Results wider than the terminal open in a viewer instead of wrapping:
-Left/Right (or `h`/`l`) scroll 8 columns, Home/End jump to the edges,
-Up/Down/PageUp/PageDown scroll rows of tall results, and `q`, Enter or Esc close it.
-The last view stays on screen.
+The interactive shell is a full-screen app: past results stay in a scrollable pane
+above the query editor and are laid out again when the terminal is resized. With the
+results focused, arrows or `h`/`j`/`k`/`l` scroll, `g`/`G` jump to the top or bottom,
+and `w` wraps the long cells of tables so they fit the width. `\last [n]` scrolls to
+the n-th newest result. Suggestions open above the editor, so they never hide your query.
 
 ### Row limit
 
 In the interactive shell, a `SELECT` (or read-only `WITH`) query without a `LIMIT`
 is read one page at a time: dato appends `LIMIT 200` and counts the total rows with
 a second `COUNT(*)` query. The status line shows `showing 200 out of 123,456 rows`,
-and Ctrl+Right / Ctrl+Left in the viewer move to the next or previous page. Each
+and Alt+Right / Alt+Left (with the results focused) move to the next or previous page. Each
 page runs the query again; add an `ORDER BY` to keep pages stable.
 
 Queries with their own `LIMIT`, `OFFSET`, `FETCH`, `FOR ...` or `INTO` are sent

@@ -17,6 +17,7 @@ pub mod render;
 pub mod safeguard;
 pub mod server;
 pub mod settings;
+pub mod shell;
 pub mod special;
 pub mod sql;
 pub mod store;

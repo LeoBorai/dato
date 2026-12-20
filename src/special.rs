@@ -80,6 +80,13 @@ pub static COMMANDS: &[SpecialCommand] = &[
         run: commands::export,
     },
     SpecialCommand {
+        names: &["\\last"],
+        syntax: "\\last [n]",
+        help: "Reopen a recent result in the pager; n counts back from the newest.",
+        needs_connection: false,
+        run: commands::last,
+    },
+    SpecialCommand {
         names: &["\\T"],
         syntax: "\\T [format]",
         help: "Set the output format; without argument, show it.",
@@ -407,6 +414,9 @@ mod tests {
         use crate::client::ConnectOptions;
         let mut s = Session::disconnected(Format::Ascii, false);
         assert_eq!(s.handle("\\connect"), vec![Output::ConnectWizard]);
+        assert_eq!(s.handle("\\last"), vec![Output::Recall(1)]);
+        assert_eq!(s.handle("\\last 3"), vec![Output::Recall(3)]);
+        assert!(matches!(s.handle("\\last 0")[..], [Output::Error(_)]));
         assert_eq!(
             s.handle("\\connect sqlite x.db"),
             vec![Output::Connect(Box::new(ConnectOptions::sqlite(Some(

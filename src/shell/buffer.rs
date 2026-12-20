@@ -1,0 +1,258 @@
+//! The query being typed: text with a cursor, edited by character.
+
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Debug, Default, Clone)]
+pub struct Buffer {
+    text: String,
+    /// Byte offset of the cursor, always on a character boundary.
+    cursor: usize,
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+impl Buffer {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+    }
+
+    /// Replaces everything; the cursor goes to the end.
+    pub fn set(&mut self, text: &str) {
+        self.text = text.to_string();
+        self.cursor = self.text.len();
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.text.split('\n').count()
+    }
+
+    /// `(row, display column)` of the cursor.
+    pub fn position(&self) -> (usize, usize) {
+        let before = &self.text[..self.cursor];
+        let row = before.matches('\n').count();
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        (row, UnicodeWidthStr::width(&before[start..]))
+    }
+
+    pub fn on_first_line(&self) -> bool {
+        !self.text[..self.cursor].contains('\n')
+    }
+
+    pub fn on_last_line(&self) -> bool {
+        !self.text[self.cursor..].contains('\n')
+    }
+
+    pub fn insert(&mut self, s: &str) {
+        self.text.insert_str(self.cursor, s);
+        self.cursor += s.len();
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        self.insert(c.encode_utf8(&mut [0; 4]));
+    }
+
+    /// Replaces `start..cursor` with `s`.
+    pub fn replace_to_cursor(&mut self, start: usize, s: &str) {
+        let start = start.min(self.cursor);
+        self.text.replace_range(start..self.cursor, s);
+        self.cursor = start + s.len();
+    }
+
+    fn prev_boundary(&self) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn next_boundary(&self) -> usize {
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |c| self.cursor + c.len_utf8())
+    }
+
+    pub fn backspace(&mut self) {
+        let start = self.prev_boundary();
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+    }
+
+    pub fn delete(&mut self) {
+        let end = self.next_boundary();
+        self.text.replace_range(self.cursor..end, "");
+    }
+
+    pub fn left(&mut self) {
+        self.cursor = self.prev_boundary();
+    }
+
+    pub fn right(&mut self) {
+        self.cursor = self.next_boundary();
+    }
+
+    fn line_start(&self) -> usize {
+        self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.cursor + i)
+    }
+
+    pub fn home(&mut self) {
+        self.cursor = self.line_start();
+    }
+
+    pub fn end(&mut self) {
+        self.cursor = self.line_end();
+    }
+
+    pub fn word_left(&mut self) {
+        let before = &self.text[..self.cursor];
+        let trimmed = before.trim_end_matches(|c: char| !is_word(c));
+        let start = trimmed.trim_end_matches(is_word).len();
+        self.cursor = start;
+    }
+
+    pub fn word_right(&mut self) {
+        let after = &self.text[self.cursor..];
+        let skipped = after.len() - after.trim_start_matches(|c: char| !is_word(c)).len();
+        let rest = &after[skipped..];
+        let word = rest.len() - rest.trim_start_matches(is_word).len();
+        self.cursor += skipped + word;
+    }
+
+    pub fn delete_word_left(&mut self) {
+        let end = self.cursor;
+        self.word_left();
+        self.text.replace_range(self.cursor..end, "");
+    }
+
+    /// Ctrl-K: to the end of the line (or the line break itself at its end).
+    pub fn kill_to_end(&mut self) {
+        let mut end = self.line_end();
+        if end == self.cursor && end < self.text.len() {
+            end += 1;
+        }
+        self.text.replace_range(self.cursor..end, "");
+    }
+
+    /// Ctrl-U: to the start of the line.
+    pub fn kill_to_start(&mut self) {
+        let start = self.line_start();
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+    }
+
+    /// Moves to the same display column of the previous line.
+    pub fn up(&mut self) {
+        let (row, col) = self.position();
+        if row > 0 {
+            self.to(row - 1, col);
+        }
+    }
+
+    pub fn down(&mut self) {
+        let (row, col) = self.position();
+        self.to(row + 1, col);
+    }
+
+    fn to(&mut self, row: usize, col: usize) {
+        let mut offset = 0;
+        for (i, line) in self.text.split('\n').enumerate() {
+            if i == row {
+                let mut width = 0;
+                let mut at = line.len();
+                for (b, c) in line.char_indices() {
+                    let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                    if width + w > col {
+                        at = b;
+                        break;
+                    }
+                    width += w;
+                }
+                self.cursor = offset + at;
+                return;
+            }
+            offset += line.len() + 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf(text: &str) -> Buffer {
+        let mut b = Buffer::default();
+        b.set(text);
+        b
+    }
+
+    #[test]
+    fn edits_around_the_cursor() {
+        let mut b = buf("héllo");
+        b.left();
+        b.backspace();
+        assert_eq!(b.text(), "hélo");
+        b.insert("L");
+        assert_eq!(b.text(), "hélLo");
+        b.home();
+        b.delete();
+        assert_eq!(b.text(), "élLo");
+    }
+
+    #[test]
+    fn moves_between_lines_keeping_the_column() {
+        let mut b = buf("select a,\nb,\nc from t");
+        assert_eq!(b.position(), (2, 8));
+        b.up();
+        assert_eq!(b.position(), (1, 2));
+        b.up();
+        assert_eq!(b.position(), (0, 2));
+        assert!(b.on_first_line() && !b.on_last_line());
+        b.down();
+        b.down();
+        assert_eq!(b.position(), (2, 2));
+    }
+
+    #[test]
+    fn words_and_kills() {
+        let mut b = buf("select  name from");
+        b.word_left();
+        assert_eq!(&b.text()[b.cursor()..], "from");
+        b.word_left();
+        assert_eq!(&b.text()[b.cursor()..], "name from");
+        b.word_right();
+        assert_eq!(&b.text()[b.cursor()..], " from");
+        b.kill_to_end();
+        assert_eq!(b.text(), "select  name");
+        b.kill_to_start();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn replaces_the_fragment_before_the_cursor() {
+        let mut b = buf("select na");
+        b.replace_to_cursor(7, "name");
+        assert_eq!(b.text(), "select name");
+        assert_eq!(b.cursor(), 11);
+    }
+}

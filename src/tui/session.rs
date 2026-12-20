@@ -94,6 +94,8 @@ pub enum Output {
     Reconnecting(Target),
     /// The user asked to leave the shell.
     Quit,
+    /// `\\last [n]`: the shell reopens its n-th newest result in the pager.
+    Recall(usize),
     /// `\\connect` without arguments: the shell should run the connect wizard.
     ConnectWizard,
     /// `\\connect <server> <args>`: the shell should connect with these options

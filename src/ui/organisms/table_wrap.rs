@@ -5,6 +5,13 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::ui::atoms::{clip, visible_width};
 
+/// Whether `text` is a table of the default (boxed) format.
+pub fn is_boxed_table(text: &str) -> bool {
+    let mut lines = text.lines();
+    lines.next().is_some_and(|l| l.starts_with('┌'))
+        && lines.nth(1).is_some_and(|l| l.starts_with('╞'))
+}
+
 /// Columns are never narrowed below this (or their own width, if smaller).
 const MIN_COLUMN: usize = 8;
 

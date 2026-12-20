@@ -4,10 +4,6 @@
 //! them from the schema, matches them against the typed fragment and ranks them.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-
-use reedline::{Completer, CompletionResult, Span, Suggestion};
 
 use super::context::{Context, Expect, Reference, analyze_with};
 use crate::dialect::{Dialect, Qualifier};
@@ -38,7 +34,7 @@ pub enum Kind {
 
 impl Kind {
     /// Shown on the suggestion's row.
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Kind::Table => "table",
             Kind::View => "view",
@@ -314,52 +310,6 @@ pub fn candidates(cache: &SchemaCache, line: &str, pos: usize) -> (usize, Vec<Ca
     }
     out.truncate(MAX_CANDIDATES);
     (ctx.start, out)
-}
-
-pub struct SqlCompleter {
-    schema: Arc<RwLock<SchemaCache>>,
-    after_space: Arc<AtomicBool>,
-}
-
-impl SqlCompleter {
-    /// `after_space` is set while the last key typed was a space.
-    pub fn new(schema: Arc<RwLock<SchemaCache>>, after_space: Arc<AtomicBool>) -> Self {
-        Self {
-            schema,
-            after_space,
-        }
-    }
-}
-
-impl Completer for SqlCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
-        let cache = self.schema.read().unwrap();
-        let (start, mut found) = candidates(&cache, line, pos);
-        // A space opens the menu only for `\T`; elsewhere it waits for Tab or
-        // the next word.
-        if self.after_space.load(Ordering::Relaxed) {
-            found.retain(|c| c.kind == Kind::Format);
-        }
-        // `@`, `/` and `-` open the menu for file paths only.
-        if line[..pos].ends_with(['@', '/', '-']) {
-            found.retain(|c| matches!(c.kind, Kind::File | Kind::Folder));
-        }
-        // Names are padded so the types line up in a column.
-        let width = found.iter().map(|c| c.value.chars().count()).max();
-        let width = width.unwrap_or(0);
-        let suggestions: Vec<Suggestion> = found
-            .into_iter()
-            .map(|c| Suggestion {
-                display_override: Some(format!("{:width$}  {}", c.value, c.kind.label())),
-                value: c.value,
-                description: Some(c.detail),
-                match_indices: (!c.matched.is_empty()).then_some(c.matched),
-                span: Span::new(start, pos),
-                ..Default::default()
-            })
-            .collect();
-        CompletionResult::fresh(suggestions)
-    }
 }
 
 #[cfg(test)]
@@ -670,47 +620,12 @@ mod tests {
     }
 
     #[test]
-    fn suggestion_carries_span_and_description() {
-        let schema = Arc::new(RwLock::new(cache()));
-        let mut comp = SqlCompleter::new(schema, Arc::default());
-        let r = comp.complete("select * from ord", 17);
-        let s = r.suggestions();
-        assert_eq!(s[0].value, "orders");
-        assert_eq!((s[0].span.start, s[0].span.end), (14, 17));
-        assert_eq!(s[0].description.as_deref(), Some("table"));
-    }
-
-    #[test]
-    fn every_row_shows_its_type_in_a_column() {
-        let mut comp = SqlCompleter::new(Arc::new(RwLock::new(cache())), Arc::default());
-        let r = comp.complete("select * from ", 14);
-        let rows: Vec<_> = r.suggestions().iter().map(|s| s.display_value()).collect();
-        assert_eq!(
-            rows,
-            ["big_orders  view", "customers   table", "orders      table"]
-        );
-        // Accepting a row inserts the name alone.
-        assert_eq!(r.suggestions()[0].value, "big_orders");
-    }
-
-    #[test]
     fn format_command_offers_every_format() {
         let mut all = Format::NAMES.to_vec();
         all.sort_unstable();
         assert_eq!(values("\\T |"), all);
         assert_eq!(values("\\T js|"), ["json"]);
         assert!(values("\\T json|").is_empty());
-    }
-
-    #[test]
-    fn space_offers_only_formats() {
-        let after_space = Arc::new(AtomicBool::new(true));
-        let mut comp = SqlCompleter::new(Arc::new(RwLock::new(cache())), after_space);
-        assert!(comp.complete("select * from ", 14).suggestions().is_empty());
-        assert_eq!(
-            comp.complete("\\T ", 3).suggestions().len(),
-            Format::NAMES.len()
-        );
     }
 
     #[test]
