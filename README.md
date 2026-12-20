@@ -117,6 +117,7 @@ A successful connect replaces the current connection; a failed one keeps it.
 | `.databases`, `\l` | List databases (SQLite: attached; MySQL: schemas; PostgreSQL: databases) |
 | `\d [table]`, `describe` | Describe a table's columns |
 | `\structure` | Show every table and view with columns, nullability, checks, defaults and foreign keys |
+| `\load @file` | File connections only (hidden elsewhere); `@` completes to absolute paths. Add a CSV, JSON or BSON file (or a directory of them) as a table. Kept in the saved connection, so the next connect loads it again and lists the files in the console |
 | `\import @file [table]` | Import a CSV, JSON, Parquet or SQL dump file |
 | `\export @file [table]` | Export to a CSV, JSON, Parquet or SQL dump file |
 | `\T [format]` | Show or set the output format |

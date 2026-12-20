@@ -124,17 +124,32 @@ fn rank<'a>(
 }
 
 /// Folders and importable files matching `fragment`, an `@path` that may be
-/// quoted. Values replace the whole fragment.
-fn files(fragment: &str) -> Vec<Candidate> {
+/// quoted. Values replace the whole fragment. `data` lists the files a file
+/// connection reads instead of importable ones, with absolute paths.
+fn files(fragment: &str, data: bool) -> Vec<Candidate> {
     let query = fragment.strip_prefix('@').unwrap_or(fragment);
     let (quoted, query) = match query.strip_prefix('"') {
         Some(rest) => (true, rest),
         None => (false, query),
     };
+    // A bare `~` is the home directory itself.
+    let query = if query == "~" { "~/" } else { query };
     let dir = &query[..query.rfind('/').map_or(0, |i| i + 1)];
+    let dir = if data {
+        absolute_dir(dir)
+    } else {
+        dir.to_string()
+    };
     path_input::list(query)
         .into_iter()
-        .filter(|e| e.dir || FileFormat::of(Path::new(&e.name)).is_some())
+        .filter(|e| {
+            e.dir
+                || if data {
+                    crate::client::file::is_supported(Path::new(&e.name))
+                } else {
+                    FileFormat::of(Path::new(&e.name)).is_some()
+                }
+        })
         .map(|e| {
             let slash = if e.dir { "/" } else { "" };
             let path = format!("{dir}{}{slash}", e.name);
@@ -156,6 +171,20 @@ fn files(fragment: &str) -> Vec<Candidate> {
         // Completing a path to itself adds nothing.
         .filter(|c| c.value != fragment)
         .collect()
+}
+
+/// `dir`, a typed folder (empty for the current one, `~` allowed), as an
+/// absolute path that ends in `/`.
+fn absolute_dir(dir: &str) -> String {
+    let path = crate::paths::expand_tilde(if dir.is_empty() { "." } else { dir });
+    let abs = std::path::absolute(&path).unwrap_or(path);
+    // `.` and `..` are resolved when the folder exists.
+    let abs = abs.canonicalize().unwrap_or(abs);
+    let mut text = abs.to_string_lossy().into_owned();
+    if !text.ends_with('/') {
+        text.push('/');
+    }
+    text
 }
 
 /// The relation a reference names: in its schema when it gives one, else on the
@@ -293,7 +322,8 @@ pub fn candidates(cache: &SchemaCache, line: &str, pos: usize) -> (usize, Vec<Ca
                 out.extend(hits);
             }
             Expect::Keywords => {}
-            Expect::Files => out.extend(files(&ctx.prefix)),
+            Expect::Files => out.extend(files(&ctx.prefix, false)),
+            Expect::DataFiles => out.extend(files(&ctx.prefix, true)),
             Expect::Formats => out.extend(rank(
                 &prefix,
                 Format::NAMES
@@ -302,7 +332,7 @@ pub fn candidates(cache: &SchemaCache, line: &str, pos: usize) -> (usize, Vec<Ca
             )),
             Expect::Commands => out.extend(rank(
                 &prefix,
-                symbolic_names()
+                symbolic_names(server)
                     .filter(|n| n.starts_with(ctx.prefix.as_str()))
                     .map(|n| (n, Kind::Command, "command".to_string())),
             )),
@@ -315,6 +345,53 @@ pub fn candidates(cache: &SchemaCache, line: &str, pos: usize) -> (usize, Vec<Ca
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_completes_data_files_with_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        for f in ["a.csv", "b.json", "c.bson", "d.parquet", "notes.txt"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        let base = format!("{}/", dir.path().canonicalize().unwrap().display());
+        let values = |line: String| {
+            let (_, found) = candidates(&SchemaCache::default(), &line, line.len());
+            found.into_iter().map(|c| c.value).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            values(format!("\\load @{base}")),
+            [
+                format!("@{base}sub/"),
+                format!("@{base}a.csv"),
+                format!("@{base}b.json"),
+                format!("@{base}c.bson"),
+            ]
+        );
+        // `..` is resolved.
+        assert_eq!(
+            values(format!("\\load @{base}sub/../a")),
+            [format!("@{base}a.csv")]
+        );
+        // `~` is the home directory, with or without the slash.
+        if let Some(home) = dirs::home_dir() {
+            let home = format!("{}/", home.display());
+            for line in ["\\load @~", "\\load @~/"] {
+                let values = values(line.to_string());
+                assert!(
+                    values.iter().all(|v| v.starts_with(&format!("@{home}"))),
+                    "{values:?}"
+                );
+            }
+        }
+        // From the current folder.
+        let cwd = absolute_dir("");
+        assert!(cwd.starts_with('/') && cwd.ends_with('/'));
+        assert!(
+            values("\\load @".to_string())
+                .iter()
+                .all(|v| v.starts_with("@/"))
+        );
+    }
 
     #[test]
     fn import_completes_files_after_at() {

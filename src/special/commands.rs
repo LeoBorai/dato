@@ -253,6 +253,20 @@ pub fn import(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
     s.import(&crate::paths::expand_tilde(file), table)
 }
 
+/// `\load @file`: adds a file to a file connection; the `@` is optional.
+pub fn load(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
+    const USAGE: &str = "usage: \\load @file.(csv|json|bson), or a directory";
+    let words = match split_words(arg.unwrap_or_default()) {
+        Ok(w) => w,
+        Err(e) => return vec![Output::Error(e)],
+    };
+    let [file] = words.as_slice() else {
+        return vec![Output::Error(USAGE.into())];
+    };
+    let file = file.strip_prefix('@').unwrap_or(file);
+    s.load(&crate::paths::expand_tilde(file))
+}
+
 /// `\export @file [table]`, with the same arguments as `\import`.
 pub fn export(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
     const USAGE: &str = "usage: \\export @file.(csv|json|parquet|sql) [table]";
@@ -358,9 +372,13 @@ pub fn reconnect(s: &mut Session, _arg: Option<&str>) -> Vec<Output> {
     ]
 }
 
-pub fn help(_s: &mut Session, _arg: Option<&str>) -> Vec<Output> {
+pub fn help(s: &mut Session, _arg: Option<&str>) -> Vec<Output> {
     let mut text = String::new();
-    for c in super::COMMANDS {
+    let server = s.server();
+    for c in super::COMMANDS
+        .iter()
+        .filter(|c| c.only.is_none_or(|o| Some(o) == server))
+    {
         text.push_str(&format!("{:<20} {}\n", c.syntax, c.help));
     }
     text.push_str(&format!(

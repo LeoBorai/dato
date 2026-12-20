@@ -20,6 +20,9 @@ pub enum Expect {
     Formats,
     /// Files and folders (the `@` argument of `\\import` and `\\export`).
     Files,
+    /// Data files and folders (the `@` argument of `\\load`), completed to
+    /// absolute paths.
+    DataFiles,
 }
 
 /// A table or view named in the statement, with its alias when it has one.
@@ -214,8 +217,9 @@ pub fn analyze_with(line: &str, pos: usize, server: Server) -> Context {
 
     // `\import @path` and `\export @path`: the fragment runs from the `@` to the cursor.
     let typed = line[..pos].trim_start();
-    if let Some(rest) = typed
-        .strip_prefix("\\import")
+    let data = typed.strip_prefix("\\load");
+    if let Some(rest) = data
+        .or_else(|| typed.strip_prefix("\\import"))
         .or_else(|| typed.strip_prefix("\\export"))
         && rest.starts_with(char::is_whitespace)
     {
@@ -227,7 +231,11 @@ pub fn analyze_with(line: &str, pos: usize, server: Server) -> Context {
         if arg.starts_with('@') && open {
             ctx.start = pos - arg.len();
             ctx.prefix = arg.to_string();
-            ctx.expect = vec![Expect::Files];
+            ctx.expect = vec![if data.is_some() {
+                Expect::DataFiles
+            } else {
+                Expect::Files
+            }];
         }
         return ctx;
     }

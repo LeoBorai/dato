@@ -185,6 +185,10 @@ fn parse_objects(text: &str) -> Result<Vec<Map<String, Json>>, String> {
     let clean = strip_jsonc(text);
     match serde_json::from_str::<Json>(&clean) {
         Ok(Json::Array(items)) => items.into_iter().map(into_object).collect(),
+        Ok(Json::Object(obj)) => match unwrap_records(obj) {
+            Ok(items) => items.into_iter().map(into_object).collect(),
+            Err(obj) => Ok(vec![obj]),
+        },
         Ok(other) => Ok(vec![into_object(other)?]),
         Err(whole_err) => {
             // Possibly newline-delimited; report the whole-document error if not.
@@ -198,6 +202,24 @@ fn parse_objects(text: &str) -> Result<Vec<Map<String, Json>>, String> {
                 _ => Err(whole_err.to_string()),
             }
         }
+    }
+}
+
+/// An object whose only key holds a non-empty array of objects
+/// (`{"users": [{...}, {...}]}`) is a wrapper around the records: they are the
+/// rows. Any other object is returned as it is, to be a single row.
+fn unwrap_records(obj: Map<String, Json>) -> Result<Vec<Json>, Map<String, Json>> {
+    let wraps = obj.len() == 1
+        && matches!(
+            obj.values().next(),
+            Some(Json::Array(items)) if !items.is_empty() && items.iter().all(Json::is_object)
+        );
+    if !wraps {
+        return Err(obj);
+    }
+    match obj.into_iter().next() {
+        Some((_, Json::Array(items))) => Ok(items),
+        _ => unreachable!("checked above"),
     }
 }
 
@@ -309,6 +331,19 @@ mod tests {
             out.extend(batch.rows.into_iter().map(|r| r.0));
         }
         out
+    }
+
+    #[test]
+    fn single_key_wrapping_an_array_of_objects_gives_its_records() {
+        let f = write(".json", r#"{"users": [{"id": 1}, {"id": 2}]}"#);
+        let p = JsonTableProvider::open(f.path()).unwrap();
+        assert_eq!(p.schema().fields[0].name, "id");
+        assert_eq!(p.rows.len(), 2);
+        // Several keys: still one row.
+        let f = write(".json", r#"{"users": [{"id": 1}], "total": 1}"#);
+        let p = JsonTableProvider::open(f.path()).unwrap();
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.schema().fields.len(), 2);
     }
 
     #[test]

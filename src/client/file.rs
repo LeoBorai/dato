@@ -20,7 +20,7 @@ use crate::sql::split_statements_with;
 
 use super::{
     Client, ClientError, ColumnInfo, ColumnMeta, Constraints, Export, ExportPlan, ExportTable,
-    Interrupt, ResultSet, StatementResult, Value,
+    Interrupt, ResultSet, Source, StatementResult, Value,
 };
 
 /// File extensions the engine can open.
@@ -38,7 +38,8 @@ pub struct FileClient {
     catalog: Catalog,
     /// Table names in the order they were registered.
     names: Vec<String>,
-    label: String,
+    /// The files, in the order they were added.
+    loaded: Vec<Source>,
     cancel: Arc<Cancel>,
 }
 
@@ -79,7 +80,7 @@ pub fn formats(paths: &[String]) -> Vec<String> {
     out
 }
 
-fn is_supported(path: &Path) -> bool {
+pub fn is_supported(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
@@ -181,33 +182,52 @@ impl FileClient {
         let mut client = Self {
             catalog: Catalog::new(default_registry()),
             names: Vec::new(),
-            label: String::new(),
+            loaded: Vec::new(),
             cancel: Arc::new(Cancel::default()),
         };
         for path in &opts.paths {
-            for file in expand(path)? {
-                let provider = client
-                    .catalog
-                    .open(&file)
-                    .map_err(|e| ClientError::Open(e.to_string()))?;
-                let base = table_name(&file);
-                let mut name = base.clone();
-                let mut n = 1;
-                while client.catalog.table(&name).is_some() {
-                    n += 1;
-                    name = format!("{base}_{n}");
-                }
-                client.catalog.register_table(&name, file, provider);
-                client.names.push(name);
-            }
+            client.add(path)?;
         }
-        client.label = match opts.paths.as_slice() {
-            [one] => Path::new(one)
-                .file_name()
-                .map_or_else(|| one.clone(), |f| f.to_string_lossy().into_owned()),
-            many => format!("{} files", many.len()),
-        };
         Ok(client)
+    }
+
+    /// Registers `path`, or the files in it, as tables. Nothing is registered
+    /// when one of them cannot be opened.
+    fn add(&mut self, path: &str) -> Result<Vec<Source>, ClientError> {
+        let mut providers = Vec::new();
+        for file in expand(path)? {
+            if let Some(s) = self.loaded.iter().find(|s| s.path == file) {
+                return Err(ClientError::Open(format!(
+                    "{} is already loaded as {}",
+                    file.display(),
+                    s.table
+                )));
+            }
+            let provider = self
+                .catalog
+                .open(&file)
+                .map_err(|e| ClientError::Open(format!("{}: {e}", file.display())))?;
+            providers.push((file, provider));
+        }
+        let mut added = Vec::new();
+        for (file, provider) in providers {
+            let base = table_name(&file);
+            let mut name = base.clone();
+            let mut n = 1;
+            while self.catalog.table(&name).is_some() {
+                n += 1;
+                name = format!("{base}_{n}");
+            }
+            self.catalog.register_table(&name, file.clone(), provider);
+            self.names.push(name.clone());
+            let source = Source {
+                table: name,
+                path: file,
+            };
+            self.loaded.push(source.clone());
+            added.push(source);
+        }
+        Ok(added)
     }
 
     /// Runs `plan` to completion, stopping early when interrupted.
@@ -387,7 +407,21 @@ impl Client for FileClient {
     }
 
     fn prompt_label(&self) -> String {
-        self.label.clone()
+        match self.loaded.as_slice() {
+            [one] => one
+                .path
+                .file_name()
+                .map_or_else(|| one.table.clone(), |f| f.to_string_lossy().into_owned()),
+            many => format!("{} files", many.len()),
+        }
+    }
+
+    fn load(&mut self, path: &Path) -> Result<Vec<Source>, ClientError> {
+        self.add(&path.to_string_lossy())
+    }
+
+    fn sources(&self) -> Vec<Source> {
+        self.loaded.clone()
     }
 }
 

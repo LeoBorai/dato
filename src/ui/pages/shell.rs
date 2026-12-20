@@ -84,7 +84,7 @@ impl ShellPage {
     fn new(session: Session) -> Self {
         let statements = InputHistory::load_where(paths::history_file(), |e| !is_command(e));
         let commands = InputHistory::load_where(paths::history_file(), is_command);
-        Self {
+        let mut page = Self {
             session,
             results: ResultsPanel::default(),
             editor: EditorPanel::new(statements),
@@ -98,7 +98,9 @@ impl ShellPage {
             loading: false,
             to_console: false,
             link: Rect::default(),
-        }
+        };
+        page.log_loaded();
+        page
     }
 
     fn server(&self) -> Server {
@@ -492,6 +494,16 @@ impl ShellPage {
             if !text.is_empty() {
                 self.push(Entry::Text(text));
             }
+        }
+        self.log_loaded();
+    }
+
+    /// Lists in the console the files a file connection loaded when it opened.
+    fn log_loaded(&mut self) {
+        let notices = self.session.take_notices();
+        if !notices.is_empty() {
+            self.console
+                .print(Entry::Text(notices.join("\n")).into_lines());
         }
     }
 

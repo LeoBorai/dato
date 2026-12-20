@@ -17,6 +17,13 @@ impl Value {
     }
 }
 
+/// A file a file connection reads, and the table it is queried as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub table: String,
+    pub path: std::path::PathBuf,
+}
+
 /// What the server reports about a result column, for rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ColumnMeta {

@@ -460,6 +460,27 @@ impl Store {
         }
     }
 
+    /// Gives the connection called `name` the options `to`, when it still has
+    /// `from`. Returns whether it did.
+    pub fn replace_options(
+        &mut self,
+        name: &str,
+        from: &ConnectOptions,
+        to: &ConnectOptions,
+    ) -> bool {
+        match self
+            .items
+            .iter_mut()
+            .find(|c| c.name == name && c.opts == *from)
+        {
+            Some(c) => {
+                c.opts = to.clone();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Sets the safeguard of the connection called `name`.
     pub fn set_safeguard(&mut self, name: &str, safeguard: Option<Safeguard>) {
         if let Some(c) = self.items.iter_mut().find(|c| c.name == name) {

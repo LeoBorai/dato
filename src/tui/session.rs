@@ -164,6 +164,22 @@ pub struct Session {
     row_limit: u64,
     /// Where `\\settings` saves changes.
     settings_file: Option<PathBuf>,
+    /// What opening the connection has to tell the user, for the shell to show.
+    notices: Vec<String>,
+}
+
+/// `Loaded table orders from ~/data/orders.csv`.
+fn loaded_line(s: &db::Source) -> String {
+    format!(
+        "Loaded table {} from {}",
+        s.table,
+        crate::paths::collapse_home(&s.path.to_string_lossy())
+    )
+}
+
+/// The lines telling which files a file client has loaded.
+fn files_loaded(client: &dyn Client) -> Vec<String> {
+    client.sources().iter().map(loaded_line).collect()
 }
 
 pub fn status_line(result: &StatementResult, elapsed: Duration) -> String {
@@ -207,6 +223,7 @@ impl Session {
             sets: Vec::new(),
             row_limit: 0,
             settings_file: None,
+            notices: Vec::new(),
         }
     }
 
@@ -226,7 +243,51 @@ impl Session {
         self.last_options = Some(opts.clone());
         self.connection_detail = prompt_detail(opts);
         self.last_elapsed = None;
+        self.notices = self.client.as_deref().map(files_loaded).unwrap_or_default();
         Ok(())
+    }
+
+    /// What opening the connection has to tell, taken: a file connection lists
+    /// the files it loaded.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// `\load`: adds a file to the file connection as a table, and keeps it
+    /// for the next time the connection is opened.
+    pub fn load(&mut self, path: &Path) -> Vec<Output> {
+        let Some(client) = self.client.as_deref_mut() else {
+            return vec![Output::Error(NotConnected.to_string())];
+        };
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let added = match client.load(&path) {
+            Ok(added) => added,
+            Err(e) => return vec![Output::Error(e.to_string())],
+        };
+        self.refresh_schema();
+        if let Some(ConnectOptions::File(old)) = self.last_options.clone() {
+            let mut new = old.clone();
+            new.paths.push(path.to_string_lossy().into_owned());
+            self.keep_options(&ConnectOptions::File(old), ConnectOptions::File(new));
+        }
+        let text: String = added
+            .iter()
+            .map(|s| format!("{}\n", loaded_line(s)))
+            .collect();
+        vec![Output::Text(text)]
+    }
+
+    /// Makes `new` the options of the connection, here and in the saved
+    /// connection it was opened from.
+    fn keep_options(&mut self, old: &ConnectOptions, new: ConnectOptions) {
+        if let Some(name) = &self.connection_name {
+            let mut store = crate::tui::welcome::open_store(&mut std::io::sink());
+            if store.replace_options(name, old, &new) {
+                let _ = store.save();
+            }
+        }
+        self.connection_detail = prompt_detail(&new);
+        self.last_options = Some(new);
     }
 
     /// Closes the connection, leaving the session disconnected. Returns whether
@@ -808,6 +869,44 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, content).unwrap();
         texts(&s.handle(&format!("\\import @{} {table}", path.display())))
+    }
+
+    #[test]
+    fn load_adds_files_to_a_file_session_and_joins_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("people.csv"), "id,name\n1,Ann\n2,Bob\n").unwrap();
+        std::fs::write(d.join("pets.json"), r#"[{"owner": 2, "pet": "cat"}]"#).unwrap();
+        let mut s = Session::disconnected(Format::Tsv, false);
+        s.connect(&ConnectOptions::file([d
+            .join("people.csv")
+            .to_str()
+            .unwrap()]))
+            .unwrap();
+        assert_eq!(s.take_notices().len(), 1);
+        assert!(s.take_notices().is_empty());
+
+        let out = texts(&s.handle(&format!("\\load @{}", d.join("pets.json").display())));
+        assert!(out.starts_with("Loaded table pets from "), "{out}");
+        assert!(s.schema().read().unwrap().find("pets").is_some());
+        assert_eq!(
+            texts(&s.handle("select name, pet from people join pets on owner = id;")),
+            "name\tpet\nBob\tcat\n"
+        );
+        // Kept for \reconnect.
+        let Some(ConnectOptions::File(o)) = s.last_options() else {
+            panic!("not a file connection");
+        };
+        assert_eq!(o.paths.len(), 2);
+        // Twice is refused.
+        let again = texts(&s.handle(&format!("\\load {}", d.join("pets.json").display())));
+        assert!(again.contains("already loaded"), "{again}");
+    }
+
+    #[test]
+    fn load_needs_a_file_connection() {
+        let out = texts(&session(false).handle("\\load x.csv"));
+        assert!(out.contains("only available on file connections"), "{out}");
     }
 
     #[test]

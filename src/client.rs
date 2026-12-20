@@ -23,7 +23,7 @@ pub use mysql::MySqlOptions;
 pub use psql::PsqlOptions;
 pub use value::{
     Check, ColumnInfo, ColumnMeta, Constraints, ExportPlan, ExportTable, ForeignKey, Relation,
-    RelationKind, ResultSet, StatementResult, Value,
+    RelationKind, ResultSet, Source, StatementResult, Value,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -71,6 +71,19 @@ pub trait Client: Send {
     fn columns(&mut self, table: &str) -> Result<Vec<ColumnInfo>, ClientError>;
     /// `CHECK` constraints and foreign keys of one table.
     fn constraints(&mut self, table: &str) -> Result<Constraints, ClientError>;
+    /// Adds the file at `path`, or the supported files of a directory, as
+    /// tables. Only file connections can; returns the tables added.
+    fn load(&mut self, _path: &std::path::Path) -> Result<Vec<Source>, ClientError> {
+        Err(ClientError::Unsupported(
+            "\\load needs a file connection (\\connect file PATH)".into(),
+        ))
+    }
+
+    /// The files a file connection has loaded, in the order they were added.
+    fn sources(&self) -> Vec<Source> {
+        Vec::new()
+    }
+
     /// This client as an [`Export`], for `\export`.
     fn exporter(&mut self) -> &mut dyn Export;
     fn interrupt_handle(&self) -> Arc<dyn Interrupt>;
