@@ -46,7 +46,7 @@ jobs:
 
       - name: Package builds from its own tarball (what `cargo publish` verifies)
         if: matrix.os == 'ubuntu-latest'
-        run: cargo package --locked
+        run: cargo package --locked --workspace
 
   mysql:
     name: MySQL integration tests
