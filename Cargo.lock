@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "dato"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "assert_cmd",
  "chrono",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "dato-file"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "bson",
  "csv",
