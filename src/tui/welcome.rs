@@ -81,8 +81,8 @@ fn edit(store: &mut Store, i: usize) -> std::io::Result<()> {
 
 /// Shows the welcome screen until a connection is made or the user presses
 /// Esc, which leaves the session disconnected. A failed connection returns to
-/// the screen.
-pub fn run(session: &mut Session) {
+/// the screen. Returns whether the user asked to quit the app (Ctrl+C).
+pub fn run(session: &mut Session) -> bool {
     let (mut out, mut err) = (stdout(), std::io::stderr());
     let mut store = open_store(&mut err);
     loop {
@@ -96,21 +96,26 @@ pub fn run(session: &mut Session) {
                 endpoint: c.endpoint(),
                 server: c.server(),
                 tag: c.tag,
+                format: c.format(),
             })
             .collect();
         let choice = match term::run(&mut welcome_screen(items)) {
             Ok(Some(c)) => c,
-            Ok(None) => return,
+            Ok(None) => return false,
             Err(e) => {
                 let _ = writeln!(
                     err,
                     "{}",
                     error_line(format!("cannot show the welcome screen: {e}"), use_color())
                 );
-                return;
+                return false;
             }
         };
         let (name, mut opts, safeguard, wizard) = match choice {
+            WelcomeChoice::Quit => {
+                let _ = execute!(out, Clear(ClearType::All), cursor::MoveTo(0, 0));
+                return true;
+            }
             WelcomeChoice::Saved(i) => {
                 let c = &store.items()[i];
                 (c.name.clone(), c.opts.clone(), c.safeguard, None)
@@ -143,7 +148,7 @@ pub fn run(session: &mut Session) {
                             "{}",
                             error_line(format!("cannot run the connect wizard: {e}"), use_color())
                         );
-                        return;
+                        return false;
                     }
                 }
             }
@@ -166,6 +171,6 @@ pub fn run(session: &mut Session) {
         if let Err(e) = store.save() {
             let _ = writeln!(err, "warning: cannot save the connection: {e}");
         }
-        return;
+        return false;
     }
 }

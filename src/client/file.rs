@@ -52,6 +52,33 @@ impl Interrupt for Cancel {
     }
 }
 
+/// The formats of `paths`, upper-case and sorted: the extension of each file,
+/// and of the supported files inside each directory.
+pub fn formats(paths: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |p: &Path| {
+        if is_supported(p)
+            && let Some(e) = p.extension().and_then(|e| e.to_str())
+        {
+            // `jsonc` is JSON with comments.
+            let e = e.to_ascii_uppercase();
+            let e = if e == "JSONC" { "JSON".into() } else { e };
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+    };
+    for path in paths {
+        let p = Path::new(path);
+        match std::fs::read_dir(p) {
+            Ok(entries) => entries.filter_map(Result::ok).for_each(|e| add(&e.path())),
+            Err(_) => add(p),
+        }
+    }
+    out.sort();
+    out
+}
+
 fn is_supported(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -432,6 +459,17 @@ mod tests {
         assert_eq!(c.tables(None).unwrap(), ["people", "pets"]);
         assert_eq!(c.tables(Some("pe")).unwrap(), ["people", "pets"]);
         assert_eq!(c.tables(Some("peo")).unwrap(), ["people"]);
+    }
+
+    #[test]
+    fn formats_of_files_and_directories() {
+        let d = dir();
+        let p = d.path().to_str().unwrap().to_string();
+        assert_eq!(formats(&[p]), ["CSV", "JSON"]);
+        assert_eq!(
+            formats(&["x/a.jsonc".into(), "b.bson".into()]),
+            ["BSON", "JSON"]
+        );
     }
 
     #[test]

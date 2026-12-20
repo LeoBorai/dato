@@ -1,6 +1,6 @@
 //! The welcome screen: the logo and a modal with the saved connections.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nu_ansi_term::{Color, Style};
 use unicode_width::UnicodeWidthStr;
 
@@ -49,10 +49,14 @@ pub struct WelcomeItem {
     pub endpoint: Option<(String, String)>,
     pub server: Server,
     pub tag: Option<Tag>,
+    /// The data format of a file connection, shown instead of its name.
+    pub format: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WelcomeChoice {
+    /// Ctrl+C: leave the app.
+    Quit,
     /// Run the connect wizard.
     New,
     /// Index into the items given to [`Welcome::new`].
@@ -63,7 +67,7 @@ pub enum WelcomeChoice {
 
 pub struct Welcome {
     items: Vec<WelcomeItem>,
-    /// 0 is "Create a new connection"; `n` is saved connection `n - 1`.
+    /// 0 is "Connect to database/Open a file"; `n` is saved connection `n - 1`.
     selected: usize,
     /// Terminal `(columns, rows)`; when set, the screen is centered in it.
     size: Option<(usize, usize)>,
@@ -109,6 +113,9 @@ impl Widget for Welcome {
     type Output = WelcomeChoice;
 
     fn on_key(&mut self, key: KeyEvent) -> Step<WelcomeChoice> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Step::Done(WelcomeChoice::Quit);
+        }
         if is_cancel(&key) {
             return Step::Cancel;
         }
@@ -169,7 +176,7 @@ impl Welcome {
         };
         rows.push(Line::styled(
             text(0),
-            format!("{}+ Create a new connection", marker(0)),
+            format!("{}+ Connect to database/Open a file", marker(0)),
         ));
         let mut width = rows[0].text().width();
         let saved: Vec<Line> = self
@@ -186,7 +193,9 @@ impl Welcome {
                     text(i),
                     format!(" {} {}", server_title(item.server), item.database),
                 );
-                if item.name != item.database {
+                if let Some(format) = item.format.as_ref().filter(|f| !f.is_empty()) {
+                    first.push(dim, format!(" ({format})"));
+                } else if item.format.is_none() && item.name != item.database {
                     first.push(dim, format!(" ({})", item.name));
                 }
                 if let Some(tag) = item.tag {
@@ -221,7 +230,7 @@ impl Welcome {
         out.push(Line::styled(border, format!("└─{}─┘", "─".repeat(width))));
         let hint = vec![Line::styled(
             border,
-            "Up/Down to choose, Enter to select, e to edit, Esc for an empty shell",
+            "Up/Down to choose, Enter to select, e to edit, Esc for an empty shell, Ctrl+C to quit",
         )];
         (logo, out, hint)
     }
@@ -239,7 +248,21 @@ mod tests {
             endpoint: Some(("localhost:5432".into(), "username".into())),
             server,
             tag: None,
+            format: None,
         }
+    }
+
+    #[test]
+    fn files_show_their_format_instead_of_the_name() {
+        let w = Welcome::new(vec![WelcomeItem {
+            database: "orders.csv".into(),
+            endpoint: None,
+            format: Some("CSV, JSON".into()),
+            ..item("mine", Server::File)
+        }]);
+        let s = screen(&w);
+        assert!(s.contains("Files orders.csv (CSV, JSON)"), "{s}");
+        assert!(!s.contains("(mine)"), "{s}");
     }
 
     fn screen(w: &Welcome) -> String {
@@ -255,7 +278,7 @@ mod tests {
         let w = Welcome::new(vec![item("shopify-database", Server::PostgreSql)]);
         let s = screen(&w);
         assert!(s.starts_with("██████╗  █████╗"), "{s}");
-        assert!(s.contains("> + Create a new connection"), "{s}");
+        assert!(s.contains("> + Connect to database/Open a file"), "{s}");
         assert!(s.contains("  ● PostgreSQL shop (shopify-database)"), "{s}");
         assert!(s.contains("    localhost:5432 · username"), "{s}");
         // The box is rectangular.
@@ -395,11 +418,14 @@ mod tests {
     }
 
     #[test]
-    fn esc_and_ctrl_c_cancel() {
+    fn esc_cancels_and_ctrl_c_quits() {
         assert_eq!(
             feed(&mut Welcome::new(vec![]), [key(KeyCode::Esc)]),
             Step::Cancel
         );
-        assert_eq!(feed(&mut Welcome::new(vec![]), [ctrl('c')]), Step::Cancel);
+        assert_eq!(
+            feed(&mut Welcome::new(vec![]), [ctrl('c')]),
+            Step::Done(WelcomeChoice::Quit)
+        );
     }
 }

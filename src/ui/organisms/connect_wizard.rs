@@ -2,6 +2,7 @@
 
 use crossterm::event::KeyEvent;
 use nu_ansi_term::{Color, Style};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::client::ConnectOptions;
 use crate::safeguard::Safeguard;
@@ -60,10 +61,11 @@ pub struct ConnectWizard {
     size: Option<(usize, usize)>,
 }
 
-/// Columns and rows the wizard is laid out in when centered. Fixed, so the
-/// form does not move as fields are filled in or menus open.
-const CENTER_WIDTH: usize = 64;
-const CENTER_HEIGHT: usize = 14;
+/// Width of the modal's content, in columns. The text wraps inside it, so a
+/// long hint or error never stretches the box.
+const MODAL_WIDTH: usize = 56;
+/// Rows of content the modal always has, so it does not jump between steps.
+const MODAL_BODY_ROWS: usize = 9;
 
 impl Default for ConnectWizard {
     fn default() -> Self {
@@ -283,13 +285,20 @@ impl Widget for ConnectWizard {
     }
 
     fn render(&self) -> Vec<Line> {
-        let lines = self.render_stage();
-        let Some((columns, rows)) = self.size else {
-            return lines;
+        let (columns, rows) = self.size.unwrap_or((0, 0));
+        let width = if columns == 0 {
+            MODAL_WIDTH
+        } else {
+            MODAL_WIDTH.min(columns.saturating_sub(4)).max(20)
         };
-        let pad = " ".repeat(columns.saturating_sub(CENTER_WIDTH) / 2);
-        let mut out = vec![Line::default(); rows.saturating_sub(CENTER_HEIGHT) / 2];
-        out.extend(lines.into_iter().map(|mut l| {
+        let modal = frame(self.step_title(), self.body(width), width);
+        if self.size.is_none() {
+            return modal;
+        }
+        let pad = " ".repeat(columns.saturating_sub(width + 4) / 2);
+        let reference = MODAL_BODY_ROWS + 4;
+        let mut out = vec![Line::default(); rows.saturating_sub(reference.max(modal.len())) / 2];
+        out.extend(modal.into_iter().map(|mut l| {
             l.0.insert(0, (Style::new(), pad.clone()));
             l
         }));
@@ -297,16 +306,154 @@ impl Widget for ConnectWizard {
     }
 }
 
+/// `text` split into lines of at most `width` columns, at spaces.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let fits = cur.is_empty() || cur.width() + 1 + word.width() <= width;
+        if !fits {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// `line` cut into lines of at most `width` columns, keeping each span's style.
+fn wrap_line(line: &Line, width: usize) -> Vec<Line> {
+    let mut out = vec![Line::default()];
+    let mut used = 0;
+    for (style, text) in &line.0 {
+        let mut chunk = String::new();
+        for c in text.chars() {
+            let w = c.width().unwrap_or(0);
+            if used + w > width && used > 0 {
+                if !chunk.is_empty() {
+                    out.last_mut()
+                        .unwrap()
+                        .push(*style, std::mem::take(&mut chunk));
+                }
+                out.push(Line::default());
+                used = 0;
+            }
+            chunk.push(c);
+            used += w;
+        }
+        if !chunk.is_empty() {
+            out.last_mut().unwrap().push(*style, chunk);
+        }
+    }
+    out
+}
+
+/// Wrapped text lines in one style, indented by `indent` spaces.
+fn paragraph(style: Style, text: &str, width: usize, indent: usize) -> Vec<Line> {
+    wrap_words(text, width.saturating_sub(indent))
+        .into_iter()
+        .map(|l| Line::styled(style, format!("{}{l}", " ".repeat(indent))))
+        .collect()
+}
+
+/// Draws `body` in a box of `width` columns, with `title` on its first row and
+/// the body padded to a fixed height.
+fn frame(title: (String, String), body: Vec<Line>, width: usize) -> Vec<Line> {
+    let border = Style::new().fg(Color::DarkGray);
+    let (heading, step) = title;
+    let gap = width.saturating_sub(heading.width() + step.width());
+    let mut head = Line::styled(Style::new().bold(), heading);
+    head.push(Style::new(), " ".repeat(gap));
+    head.push(border, step);
+    let mut rows = vec![head, Line::default()];
+    rows.extend(body);
+    while rows.len() < MODAL_BODY_ROWS + 2 {
+        rows.push(Line::default());
+    }
+    let bar = "─".repeat(width + 2);
+    let mut out = vec![Line::styled(border, format!("┌{bar}┐"))];
+    for row in rows {
+        let pad = width.saturating_sub(row.text().width());
+        let mut line = Line::styled(border, "│ ");
+        line.extend(row);
+        line.push(Style::new(), " ".repeat(pad));
+        line.push(border, " │");
+        out.push(line);
+    }
+    out.push(Line::styled(border, format!("└{bar}┘")));
+    out
+}
+
+/// What a step asks for, in a sentence or two.
+fn describe(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "file" => "The SQLite database file to open. Leave it empty for an in-memory database.",
+        "path" => {
+            "A CSV, JSON or BSON file, or a directory of them. Every file becomes a table \
+             named after it. Type @ to browse files."
+        }
+        "host" => "The name or address of the server.",
+        "port" => "The port the server listens on.",
+        "auth" => "How to log in: with a password, or with credentials read from Vault.",
+        "user" => "The user to log in as.",
+        "password" => "It is asked for again on every connect unless you choose to save it.",
+        "database" => "The database to start in. Leave it empty for the default one.",
+        "sslmode" => "Whether the connection to the server is encrypted.",
+        "name" => {
+            "How this connection is listed on the welcome screen. Leave it empty to name it automatically."
+        }
+        "tag" => "The environment this connection points to, shown next to its name.",
+        "safeguard" => "An extra check before data is changed.",
+        "save_password" => "Keep the password with the saved connection.",
+        _ => return None,
+    })
+}
+
 impl ConnectWizard {
-    fn render_stage(&self) -> Vec<Line> {
-        let title = Style::new().bold();
+    /// The heading and the `Step n of m` counter. Steps are the provider (when
+    /// not editing) and every field asked for.
+    fn step_title(&self) -> (String, String) {
+        match &self.stage {
+            Stage::Server(_) => ("New connection".into(), "Step 1".into()),
+            Stage::Fields {
+                server,
+                specs,
+                fields,
+                current,
+            } => {
+                let value = |j: usize| fields[j].value();
+                let shown: Vec<usize> = (0..fields.len())
+                    .filter(|&j| j == *current || is_visible(specs, &value, j))
+                    .collect();
+                let offset = usize::from(self.editing.is_none());
+                let n = shown.iter().position(|&j| j == *current).unwrap_or(0) + 1 + offset;
+                let heading = match &self.editing {
+                    Some(e) => format!("Edit {} ({server})", e.original.name),
+                    None => format!("Connect to {}", server_title(*server)),
+                };
+                (heading, format!("Step {n} of {}", shown.len() + offset))
+            }
+        }
+    }
+
+    /// The rows of the current step, wrapped to `width`.
+    fn body(&self, width: usize) -> Vec<Line> {
         let hint = Style::new().fg(Color::DarkGray);
+        let mut out = Vec::new();
         match &self.stage {
             Stage::Server(list) => {
-                let mut out = vec![
-                    Line::styled(title, "Choose a database provider"),
-                    Line::styled(hint, "  Up/Down to choose, Enter to select, Esc to cancel"),
-                ];
+                out.extend(paragraph(
+                    Style::new(),
+                    "What do you want to connect to?",
+                    width,
+                    0,
+                ));
+                out.push(Line::default());
                 for (i, server) in list.items().iter().enumerate() {
                     let on = i == list.selected_index();
                     let text = if on {
@@ -319,37 +466,41 @@ impl ConnectWizard {
                     line.push(text, format!(" {} ({server})", server_title(*server)));
                     out.push(line);
                 }
-                out
+                out.push(Line::default());
+                out.extend(paragraph(
+                    hint,
+                    "Up/Down to choose, Enter to continue, Esc to cancel",
+                    width,
+                    0,
+                ));
             }
             Stage::Fields {
-                server,
                 specs,
                 fields,
                 current,
+                ..
             } => {
-                let value = |j: usize| fields[j].value();
-                let heading = match &self.editing {
-                    Some(e) => format!("Edit {} ({server})", e.original.name),
-                    None => format!("Connect to {server}"),
-                };
-                let mut out = vec![
-                    Line::styled(title, heading),
-                    Line::styled(hint, "  Enter for next field, Esc to cancel"),
-                ];
-                for (i, f) in fields.iter().enumerate() {
-                    if i < *current && is_visible(specs, &value, i) {
-                        out.push(f.render_done());
-                    } else if i == *current {
-                        out.extend(f.render());
-                        if specs[i].key == "safeguard" {
-                            let level = Safeguard::parse(&f.value());
-                            out.push(Line::styled(hint, format!("  {}", Safeguard::hint(level))));
-                        }
-                    }
+                if let Some(text) = describe(specs[*current].key) {
+                    out.extend(paragraph(Style::new(), text, width, 0));
+                    out.push(Line::default());
                 }
-                out
+                for line in fields[*current].render() {
+                    out.extend(wrap_line(&line, width));
+                }
+                if specs[*current].key == "safeguard" {
+                    let level = Safeguard::parse(&fields[*current].value());
+                    out.extend(paragraph(hint, Safeguard::hint(level), width, 2));
+                }
+                out.push(Line::default());
+                out.extend(paragraph(
+                    hint,
+                    "Enter to continue, Esc to cancel",
+                    width,
+                    0,
+                ));
             }
         }
+        out
     }
 }
 
@@ -580,21 +731,56 @@ mod tests {
     }
 
     #[test]
-    fn centered_wizard_is_indented_and_pushed_down() {
+    fn centered_wizard_is_a_boxed_modal() {
         let w = ConnectWizard::new().centered(100, 40);
         let lines = w.render();
         let top = lines.iter().take_while(|l| l.text().is_empty()).count();
         assert_eq!(top, 13);
-        let title = lines[top].text();
-        assert_eq!(
-            title.chars().take_while(|c| *c == ' ').count(),
-            18,
-            "{title}"
+        let border = lines[top].text();
+        assert_eq!(border.chars().take_while(|c| *c == ' ').count(), 20);
+        assert!(border.trim().starts_with('┌'), "{border}");
+        // Every row of the box is as wide as its border.
+        let width = border.trim_end().chars().count();
+        assert!(
+            lines[top..]
+                .iter()
+                .all(|l| l.text().trim_end().chars().count() == width)
         );
         // Keeps working after a pick.
         let mut w = w;
         feed(&mut w, [enter()]);
         assert!(screen(&w).contains("Database file"));
+    }
+
+    #[test]
+    fn shows_one_step_at_a_time_with_a_counter() {
+        let mut w = ConnectWizard::new();
+        assert!(screen(&w).contains("Step 1"), "{}", screen(&w));
+        feed(&mut w, [enter()]);
+        let s = screen(&w);
+        assert!(
+            s.contains("Step 2 of 5") && s.contains("Database file"),
+            "{s}"
+        );
+        feed(&mut w, typed("app.db").into_iter().chain([enter()]));
+        let s = screen(&w);
+        assert!(
+            s.contains("Step 3 of 5") && s.contains("Connection name"),
+            "{s}"
+        );
+        assert!(!s.contains("Database file"), "{s}");
+    }
+
+    #[test]
+    fn long_text_wraps_inside_the_modal() {
+        let mut w = ConnectWizard::new();
+        feed(&mut w, [enter()]);
+        feed(&mut w, typed(&"x".repeat(150)));
+        let lines = w.render();
+        let width = lines[0].text().chars().count();
+        assert!(lines.iter().all(|l| l.text().chars().count() == width));
+        assert!(screen(&w).matches('x').count() == 150);
+        assert!(wrap_words("aaa bbb ccc", 7) == ["aaa bbb", "ccc"]);
     }
 
     #[test]

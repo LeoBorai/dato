@@ -230,7 +230,7 @@ pretty-printed, and Tab switches to the raw text; `/` finds text (`n` / `N` for 
 match), `c` copies the cell, Esc closes. `c` or `y` in the table copies the selected row as JSON, and so does Cmd+C
 in terminals that report it (kitty, WezTerm, Ghostty, iTerm2 with CSI u). `C` copies every row,
 through the terminal's clipboard support (OSC 52) and the system clipboard tool when one is
-installed. Ctrl+Left / Ctrl+Right turn the pages of a limited result; one request runs at a time,
+installed. Ctrl+Left / Ctrl+Right (⌥+← / ⌥+→ on macOS, like the history keys) turn the pages of a limited result; one request runs at a time,
 and keys typed while a page loads are dropped. With the results focused (Esc), arrows or
 `h`/`j`/`k`/`l` scroll, `g`/`G` jump to the top or bottom, `w` switches wrapping off and
 on, and `[` / `]` show the previous or next result. `\last [n]` shows the n-th newest
@@ -242,7 +242,7 @@ are laid out again when the terminal is resized.
 In the interactive shell, a `SELECT` (or read-only `WITH`) query without a `LIMIT`
 is read one page at a time: dato appends `LIMIT 200` and counts the total rows with
 a second `COUNT(*)` query. The status line shows `showing 200 out of 123,456 rows`,
-and Ctrl+Right / Ctrl+Left (with the results focused) move to the next or previous page. Each
+and Ctrl+Right / Ctrl+Left (⌥+→ / ⌥+← on macOS; results focused) move to the next or previous page. Each
 page runs the query again; add an `ORDER BY` to keep pages stable.
 
 Queries with their own `LIMIT`, `OFFSET`, `FETCH`, `FOR ...` or `INTO` are sent

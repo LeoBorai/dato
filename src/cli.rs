@@ -160,8 +160,8 @@ pub fn run() -> ExitCode {
             return ExitCode::from(1);
         }
         None => {
-            if io::stdout().is_terminal() {
-                tui::welcome::run(&mut session);
+            if io::stdout().is_terminal() && tui::welcome::run(&mut session) {
+                return ExitCode::SUCCESS;
             }
         }
         Some(mut opts) => {

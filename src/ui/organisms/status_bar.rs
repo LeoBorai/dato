@@ -32,6 +32,15 @@ fn history_keys() -> &'static str {
     }
 }
 
+/// The keys that turn result pages: the same modifier as the history.
+fn page_keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌥+←/→ page"
+    } else {
+        "Ctrl+←/→ page"
+    }
+}
+
 impl StatusBar<'_> {
     fn text(&self) -> String {
         if let Some(notice) = self.notice {
@@ -43,7 +52,8 @@ impl StatusBar<'_> {
         } else if self.focus == Panel::Results {
             let wrap = if self.wrapped { "w unwrap" } else { "w wrap" };
             format!(
-                "[2] Results · ↑/↓ row · ←/→ cell · Enter open cell · c copy row as JSON · C copy all · [ ] result · {wrap} · Ctrl+←/→ page · [1] editor · [3] console"
+                "[2] Results · ↑/↓ row · ←/→ cell · Enter open cell · c copy row as JSON · C copy all · [ ] result · {wrap} · {} · [1] editor · [3] console",
+                page_keys()
             )
         } else if self.focus == Panel::Console {
             "[3] Console · Enter run command · ↑/↓ history · Tab complete · PgUp/PgDn scroll · Ctrl-X clear · [1] editor · [2] results · Ctrl-C quit"

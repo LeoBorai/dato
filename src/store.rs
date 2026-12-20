@@ -109,6 +109,15 @@ impl SavedConnection {
         }
     }
 
+    /// The format of the data a file connection reads (`CSV`, `CSV, JSON`);
+    /// `None` for a database server.
+    pub fn format(&self) -> Option<String> {
+        match &self.opts {
+            ConnectOptions::File(o) => Some(crate::client::file::formats(&o.paths).join(", ")),
+            _ => None,
+        }
+    }
+
     /// Where it connects and as whom: `host:port` and the user. The host is cut
     /// to 128 characters. `None` for SQLite, which opens a file.
     pub fn endpoint(&self) -> Option<(String, String)> {
