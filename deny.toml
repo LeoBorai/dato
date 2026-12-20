@@ -4,7 +4,11 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+    # chrono is unmaintained with no safe upgrade. It is also pulled in by parquet, so
+    # it stays in the tree whatever dato itself uses; drop this once parquet moves off it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, and a dependency of parquet" },
+]
 
 [licenses]
 version = 2
@@ -31,10 +35,9 @@ exceptions = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-# Older copies pulled in by reedline; drop these once it moves to the newer versions.
+# An older copy of syn; drop it once the crates that pull it in move to the newer version.
 skip = [
     { crate = "syn@2.0.119" },
-    { crate = "windows-sys@0.59.0" },
     # Older copies pulled in by mysql_common; drop once it moves to the newer versions.
     { crate = "base64@0.22.1" },
     { crate = "getrandom@0.3.4" },
