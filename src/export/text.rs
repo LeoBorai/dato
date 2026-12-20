@@ -4,8 +4,9 @@ use std::io::Write;
 
 use serde_json::{Map, Number, Value as Json};
 
-use super::{as_bool, is_boolean};
 use crate::client::{ResultSet, Value};
+
+use super::{as_bool, is_boolean};
 
 const BINARY: &str = "binary data cannot be written; export to .parquet or .sql";
 
