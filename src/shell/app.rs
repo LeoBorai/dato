@@ -1,4 +1,4 @@
-use std::io::{self, Stdout, Write};
+use std::io::{self, Stdout};
 use std::time::Duration;
 
 use crossterm::cursor::{MoveTo, Show};
@@ -8,8 +8,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
-    enable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -973,32 +972,62 @@ fn kind_label(kind: Kind) -> &'static str {
     kind.label()
 }
 
-/// `text` with SQL highlighting, one line per line break.
+/// `text` with SQL highlighting, one line per line break. Spaces show as `·`
+/// and each line break as `↵`, both dimmed.
 fn highlight(text: &str, server: Server) -> Vec<Line<'static>> {
+    let faint = Style::default().fg(Color::DarkGray);
     let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
     for (style, token) in spans_with(text, server) {
         let style = ansi::from_nu(&style);
         for (i, part) in token.split('\n').enumerate() {
             if i > 0 {
-                lines.push(Vec::new());
-            }
-            if !part.is_empty() {
                 lines
                     .last_mut()
                     .expect("one line at least")
-                    .push(Span::styled(part.to_string(), style));
+                    .push(Span::styled("↵", faint));
+                lines.push(Vec::new());
+            }
+            let line = lines.last_mut().expect("one line at least");
+            let mut run = String::new();
+            let mut spaces = String::new();
+            for c in part.chars() {
+                if c == ' ' {
+                    if !run.is_empty() {
+                        line.push(Span::styled(std::mem::take(&mut run), style));
+                    }
+                    spaces.push('·');
+                } else {
+                    if !spaces.is_empty() {
+                        line.push(Span::styled(std::mem::take(&mut spaces), faint));
+                    }
+                    run.push(c);
+                }
+            }
+            if !run.is_empty() {
+                line.push(Span::styled(run, style));
+            }
+            if !spaces.is_empty() {
+                line.push(Span::styled(spaces, faint));
             }
         }
     }
     lines.into_iter().map(Line::from).collect()
 }
 
-#[allow(dead_code)]
-fn _size() -> io::Result<(u16, u16)> {
-    terminal::size()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[allow(dead_code)]
-fn _flush() {
-    let _ = io::stdout().flush();
+    #[test]
+    fn whitespace_is_visible() {
+        let lines = highlight("select  1\nfrom t", Server::Sqlite);
+        let text = |l: &Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        assert_eq!(text(&lines[0]), "select··1↵");
+        assert_eq!(text(&lines[1]), "from·t");
+    }
 }
