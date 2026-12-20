@@ -185,14 +185,11 @@ impl Welcome {
             .enumerate()
             .flat_map(|(i, item)| {
                 let i = i + 1;
-                // The kind and the database, then where and as whom.
+                // The database, its environment and its kind, then where and as whom.
                 let dim = Style::new().fg(Color::DarkGray);
                 let mut first = Line::styled(text(i), marker(i));
                 first.push(Style::new().fg(server_color(item.server)), "●");
-                first.push(
-                    text(i),
-                    format!(" {} {}", server_title(item.server), item.database),
-                );
+                first.push(text(i), format!(" {}", item.database));
                 if let Some(format) = item.format.as_ref().filter(|f| !f.is_empty()) {
                     first.push(dim, format!(" ({format})"));
                 } else if item.format.is_none() && item.name != item.database {
@@ -202,6 +199,9 @@ impl Welcome {
                     let style = Style::new().fg(tag_color(tag));
                     first.push(style, format!(" [{}]", tag.name()));
                 }
+                // In the server's color, not bold, even on the selected row.
+                let kind = Style::new().fg(server_color(item.server));
+                first.push(kind, format!(" {}", server_title(item.server)));
                 let second = match &item.endpoint {
                     Some((at, user)) => format!("    {at} · {user}"),
                     None => "    local file".to_string(),
@@ -253,6 +253,22 @@ mod tests {
     }
 
     #[test]
+    fn database_then_environment_then_type_and_the_type_is_not_bold() {
+        let w = Welcome::new(vec![WelcomeItem {
+            tag: Some(Tag::Production),
+            ..item("a", Server::Sqlite)
+        }]);
+        let s = screen(&w);
+        assert!(s.contains("● shop (a) [production] SQLite"), "{s}");
+        let (_, _, _) = w.sections();
+        let rows = w.render();
+        let line = rows.iter().find(|l| l.text().contains("SQLite")).unwrap();
+        let (style, _) = line.0.iter().find(|(_, t)| t.contains("SQLite")).unwrap();
+        assert!(!style.is_bold);
+        assert_eq!(style.foreground, Some(server_color(Server::Sqlite)));
+    }
+
+    #[test]
     fn files_show_their_format_instead_of_the_name() {
         let w = Welcome::new(vec![WelcomeItem {
             database: "orders.csv".into(),
@@ -261,7 +277,7 @@ mod tests {
             ..item("mine", Server::File)
         }]);
         let s = screen(&w);
-        assert!(s.contains("Files orders.csv (CSV, JSON)"), "{s}");
+        assert!(s.contains("orders.csv (CSV, JSON)"), "{s}");
         assert!(!s.contains("(mine)"), "{s}");
     }
 
@@ -279,7 +295,7 @@ mod tests {
         let s = screen(&w);
         assert!(s.starts_with("██████╗  █████╗"), "{s}");
         assert!(s.contains("> + Connect to database/Open a file"), "{s}");
-        assert!(s.contains("  ● PostgreSQL shop (shopify-database)"), "{s}");
+        assert!(s.contains("  ● shop (shopify-database) PostgreSQL"), "{s}");
         assert!(s.contains("    localhost:5432 · username"), "{s}");
         // The box is rectangular.
         let widths: Vec<_> = w.render()[7..13].iter().map(|l| l.text().width()).collect();
