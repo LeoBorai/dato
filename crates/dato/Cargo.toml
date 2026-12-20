@@ -1,6 +1,6 @@
 [package]
 name = "dato"
-version = "0.0.21"
+version.workspace = true
 edition.workspace = true
 description = "Database Client TUI for SQLite, MySQL, PostgreSQL and static files"
 license.workspace = true

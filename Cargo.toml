@@ -3,6 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
+version = "0.0.21"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/LeoBorai/dato"
@@ -14,4 +15,4 @@ serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision
 tempfile = "3"
 thiserror = "2"
 
-dato-file = { path = "crates/dato-file", version = "0.0.1" }
+dato-file = { path = "crates/dato-file", version = "0.0" }
