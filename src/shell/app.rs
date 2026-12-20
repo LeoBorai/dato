@@ -421,7 +421,6 @@ impl App {
     /// The result on screen as lines: the header of a table stays apart so it
     /// can stay put, and the body is compact, one block of lines per row.
     fn build(&self, width: usize) -> Built {
-        let dim = Style::default().fg(Color::DarkGray);
         let mut built = Built::default();
         let Some(group) = self.results.get(self.shown) else {
             return built;
@@ -446,7 +445,8 @@ impl App {
                     }
                     let _ = page;
                 }
-                Entry::Status(s) => built.plain(vec![Line::styled(s.clone(), dim)]),
+                // The timing line goes in the panel title, not the view.
+                Entry::Status(_) => {}
                 Entry::Error(e) => {
                     let text = format!("⚠ Error: {e}");
                     built.plain(vec![Line::styled(text, Style::default().fg(Color::Red))]);
@@ -683,6 +683,13 @@ impl App {
             title += &format!(" · row {at}{rows}");
         } else {
             self.hover = None;
+        }
+        if let Some(group) = self.results.get(self.shown) {
+            for e in &group.entries {
+                if let Entry::Status(s) = e {
+                    title += &format!(" · {s}");
+                }
+            }
         }
         if self.total > self.view_h {
             let end = (self.scroll + self.view_h).min(self.total);
