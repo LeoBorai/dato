@@ -4,10 +4,6 @@
 //! the server's own text (what `psql` prints). A `prepare` before each statement
 //! tells the column types, so numbers still align and keep exact digits.
 
-mod options;
-mod tls;
-mod value;
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +22,10 @@ use crate::server::Server;
 use crate::sql::split_statements_with;
 
 pub use options::{PsqlOptions, SslMode};
+
+mod options;
+mod tls;
+mod value;
 
 /// Where relations come from: schemas that hold server metadata are never listed.
 const USER_SCHEMAS: &str = "n.nspname NOT IN ('pg_catalog', 'information_schema') \

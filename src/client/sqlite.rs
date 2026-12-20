@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, ErrorCode, InterruptHandle, types::ValueRef};
 
+use crate::sql::split_statements;
+
 use super::{
     Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, ExportPlan, ExportTable,
     ForeignKey, Interrupt, ResultSet, StatementResult, Value,
 };
-use crate::sql::split_statements;
 
 pub struct SqliteClient {
     conn: Connection,

@@ -1,10 +1,5 @@
 //! MySQL client built on the sync `mysql` crate.
 
-mod options;
-mod value;
-
-pub use options::MySqlOptions;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -12,13 +7,19 @@ use std::time::Duration;
 use mysql::prelude::Queryable;
 use mysql::{Conn, Opts, OptsBuilder, Params, Row};
 
+use crate::dialect;
+use crate::server::Server;
+use crate::sql::split_statements_with;
+
 use super::{
     Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, ExportPlan, ExportTable,
     ForeignKey, Interrupt, Relation, RelationKind, ResultSet, StatementResult, Value,
 };
-use crate::dialect;
-use crate::server::Server;
-use crate::sql::split_statements_with;
+
+pub use options::MySqlOptions;
+
+mod options;
+mod value;
 
 /// `ER_QUERY_INTERRUPTED`: the statement was stopped by `KILL QUERY`.
 const QUERY_INTERRUPTED: u16 = 1317;
