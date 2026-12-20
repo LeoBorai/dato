@@ -528,11 +528,12 @@ fn export_transaction_is_read_only_and_one_snapshot() {
 
     c.exporter().begin_read_only().unwrap();
     assert_eq!(count(&mut c), Value::Integer(1));
-    let e = c.execute("insert into t values (2)").unwrap_err();
-    assert!(e.to_string().to_lowercase().contains("read-only"), "{e}");
     // What others commit meanwhile stays out of it.
     other.execute("insert into t values (3)").unwrap();
     assert_eq!(count(&mut c), Value::Integer(1));
+    // Last: a failed statement aborts a PostgreSQL transaction.
+    let e = c.execute("insert into t values (2)").unwrap_err();
+    assert!(e.to_string().to_lowercase().contains("read-only"), "{e}");
     c.exporter().end_read_only();
 
     // Back to a normal session that sees and writes.

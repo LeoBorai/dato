@@ -273,7 +273,7 @@ mod export {
     const SETUP: &str = "\
         create table parent(id int primary key, name varchar(50), ok boolean, score double);
         create table child(id int auto_increment primary key, parent_id int, data blob,
-            twice int generated always as (id * 2) stored,
+            twice int generated always as (parent_id * 2) stored,
             constraint child_parent foreign key (parent_id) references parent(id));
         create index child_twice on child(twice);
         create view names as select name from parent;
