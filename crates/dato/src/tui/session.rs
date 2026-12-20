@@ -166,6 +166,10 @@ pub struct Session {
     settings_file: Option<PathBuf>,
     /// What opening the connection has to tell the user, for the shell to show.
     notices: Vec<String>,
+    /// Every statement sent to the server through `execute`, in order, exactly
+    /// as sent (with the row limit and the row counts the shell adds), until
+    /// the shell takes them to list in its log.
+    sent: Vec<String>,
 }
 
 /// `Loaded table orders from ~/data/orders.csv`.
@@ -224,6 +228,7 @@ impl Session {
             row_limit: 0,
             settings_file: None,
             notices: Vec::new(),
+            sent: Vec::new(),
         }
     }
 
@@ -249,6 +254,11 @@ impl Session {
 
     /// What opening the connection has to tell, taken: a file connection lists
     /// the files it loaded.
+    /// The statements sent to the server since the last call, as sent.
+    pub fn take_sent(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.sent)
+    }
+
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notices)
     }
@@ -430,10 +440,12 @@ impl Session {
     /// Reads the page of `page`'s query that starts at `offset`. On failure
     /// `page` is left as it was.
     pub fn turn_page(&mut self, page: &mut ResultPage, offset: u64) -> Result<(), String> {
+        let sql = paging::limited(&page.sql, page.limit, offset);
         let client = self.client.as_deref_mut().ok_or(NotConnected.to_string())?;
+        self.sent.push(sql.clone());
         let results = {
             let _armed = interrupt::arm(client.interrupt_handle());
-            client.execute(&paging::limited(&page.sql, page.limit, offset))
+            client.execute(&sql)
         }
         .map_err(|e| e.to_string())?;
         let Some(StatementResult::Rows(rs)) = results.first() else {
@@ -448,9 +460,11 @@ impl Session {
 
     /// Rows `stmt` returns without a limit, when the server can count them.
     fn count_rows(&mut self, stmt: &str) -> Option<u64> {
+        let sql = paging::count_query(stmt);
         let client = self.client.as_deref_mut()?;
+        self.sent.push(sql.clone());
         let _armed = interrupt::arm(client.interrupt_handle());
-        let results = client.execute(&paging::count_query(stmt)).ok()?;
+        let results = client.execute(&sql).ok()?;
         let Some(StatementResult::Rows(rs)) = results.first() else {
             return None;
         };
@@ -597,6 +611,7 @@ impl Session {
     /// Runs one complete input and returns what to print, in order.
     pub fn handle(&mut self, input: &str) -> Vec<Output> {
         self.sets.clear();
+        self.sent.clear();
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Vec::new();
@@ -621,17 +636,19 @@ impl Session {
             let limit = self.row_limit;
             let paged =
                 self.show_status && limit > 0 && paging::can_limit(stmt, &dialect.lex_rules());
+            let sql = if paged {
+                paging::limited(stmt, limit, 0)
+            } else {
+                stmt.to_string()
+            };
             let Some(client) = self.client.as_deref_mut() else {
                 break;
             };
+            self.sent.push(sql.clone());
             let started = Instant::now();
             let result = {
                 let _armed = interrupt::arm(client.interrupt_handle());
-                if paged {
-                    client.execute(&paging::limited(stmt, limit, 0))
-                } else {
-                    client.execute(stmt)
-                }
+                client.execute(&sql)
             };
             let elapsed = started.elapsed();
             self.last_elapsed = Some(elapsed);
@@ -1120,6 +1137,30 @@ mod tests {
         assert_eq!(p.text, "n\n5\n");
         assert_eq!(p.summary(), "showing 5-5 out of 5 rows");
         assert!(p.has_previous() && !p.has_next());
+    }
+
+    #[test]
+    fn sent_statements_are_listed_as_sent_to_the_server() {
+        let mut s = numbers(true, 2);
+        let mut p = page(&s.handle("select n from t order by n;"));
+        // The limit added and the count that followed are both listed.
+        let sent = s.take_sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent[0].to_lowercase().contains("limit 2"), "{sent:?}");
+        assert!(sent[1].to_lowercase().contains("count"), "{sent:?}");
+        assert!(s.take_sent().is_empty());
+        // So is each page turned to.
+        s.turn_page(&mut p, 2).unwrap();
+        let sent = s.take_sent();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].to_lowercase().contains("offset 2"), "{sent:?}");
+        // Without a limit, what was typed is what was sent; a failed
+        // statement was still sent; a command sends nothing.
+        let mut s = numbers(false, 2);
+        s.handle("select n from t; select * from nope;");
+        assert_eq!(s.take_sent().len(), 2);
+        s.handle("\\help");
+        assert!(s.take_sent().is_empty());
     }
 
     #[test]

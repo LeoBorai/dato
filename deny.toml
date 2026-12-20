@@ -57,6 +57,10 @@ skip = [
     # Older copy pulled in by mysql_common next to the one parquet uses; drop
     # once they line up.
     { crate = "num-bigint@0.4.8" },
+    # Older copies pulled in by bson next to the newer ones tokio-postgres uses;
+    # drop once bson moves to rand 0.10.
+    { crate = "rand@0.9.5" },
+    { crate = "rand_core@0.9.5" },
 ]
 
 [sources]

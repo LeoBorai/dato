@@ -214,7 +214,7 @@ console completes commands and their arguments (formats, files, databases).
 | PageUp / PageDown | Scroll the results (the console, when it has the focus) |
 | Esc | Focus the results |
 
-The console lists the statements and commands run in this session, and prints the output of the commands (`\d`, `\T`, `help`...) under them; the results panel shows only what statements return. Entries read `YYYY-MM-DD HH:MM │ text`, the newest next to the input line; PageUp/PageDown scroll
+The console lists the commands run in this session and every statement sent to the server, exactly as sent: with the row limit, the page offset and the row-count query dato adds, which can differ from what you typed. It also prints the output of the commands (`\d`, `\T`, `help`...) under them; the results panel shows only what statements return. Entries read `YYYY-MM-DD HH:MM │ text`, the newest next to the input line; PageUp/PageDown scroll
 them. Enter runs the line, or writes the highlighted suggestion when the list is open and the typed
 word is not complete yet. Up/Down browse earlier commands, Tab completes, and a
 backslash is added for you when you start typing. Commands are kept in `~/.dato/history` along with the

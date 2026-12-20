@@ -458,7 +458,11 @@ impl ShellPage {
                 self.editor.editor.history.push(&text);
             }
         }
-        self.console.record(&text, command);
+        // A command is listed as typed. A statement is listed once it has run,
+        // as what was sent to the server, which can differ from what was typed.
+        if command {
+            self.console.record(&text, command);
+        }
         // A command shows in the console; only a statement starts a result.
         self.to_console = command;
         if !command {
@@ -473,6 +477,7 @@ impl ShellPage {
         let _ = disable_raw_mode();
         let outputs = self.session.handle(&text);
         let _ = enable_raw_mode();
+        self.log_sent();
         while event::poll(Duration::ZERO).unwrap_or(false) {
             let _ = event::read();
         }
@@ -570,6 +575,14 @@ impl ShellPage {
         self.log_loaded();
     }
 
+    /// Lists in the console every statement sent to the server, exactly as
+    /// sent: with the row limit, the page offset and the row counts added.
+    fn log_sent(&mut self) {
+        for sql in self.session.take_sent() {
+            self.console.record(&sql, false);
+        }
+    }
+
     /// Lists in the console the files a file connection loaded when it opened.
     fn log_loaded(&mut self) {
         let notices = self.session.take_notices();
@@ -605,6 +618,7 @@ impl ShellPage {
         let _ = disable_raw_mode();
         let result = self.read_page(offset);
         let _ = enable_raw_mode();
+        self.log_sent();
         while event::poll(Duration::ZERO).unwrap_or(false) {
             let _ = event::read();
         }
