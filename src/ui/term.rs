@@ -46,10 +46,23 @@ impl<R: RawMode> Drop for RawModeGuard<'_, R> {
     }
 }
 
+/// What the user or the terminal did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    Key(KeyEvent),
+    /// The terminal is now this many columns by rows.
+    Resize(u16, u16),
+}
+
 /// Where key events come from.
 pub trait KeySource {
     /// The next key press; `None` when the source is exhausted.
     fn next_key(&mut self) -> io::Result<Option<KeyEvent>>;
+
+    /// The next key press or resize; `None` when the source is exhausted.
+    fn next_input(&mut self) -> io::Result<Option<Input>> {
+        Ok(self.next_key()?.map(Input::Key))
+    }
 }
 
 /// Key presses from the terminal (requires raw mode).
@@ -58,10 +71,18 @@ pub struct TerminalKeys;
 impl KeySource for TerminalKeys {
     fn next_key(&mut self) -> io::Result<Option<KeyEvent>> {
         loop {
-            if let Event::Key(k) = event::read()?
-                && is_press(&k)
-            {
+            if let Some(Input::Key(k)) = self.next_input()? {
                 return Ok(Some(k));
+            }
+        }
+    }
+
+    fn next_input(&mut self) -> io::Result<Option<Input>> {
+        loop {
+            match event::read()? {
+                Event::Key(k) if is_press(&k) => return Ok(Some(Input::Key(k))),
+                Event::Resize(c, r) => return Ok(Some(Input::Resize(c, r))),
+                _ => {}
             }
         }
     }
@@ -84,23 +105,53 @@ impl KeySource for VecKeys {
 
 /// Redraws a block of lines in place below the cursor.
 struct Frame {
-    drawn: u16,
+    /// On the alternate screen: every draw clears it and starts at the top.
+    full: bool,
+    /// Display width of each line drawn last.
+    widths: Vec<usize>,
 }
 
 impl Frame {
-    fn draw<O: Write>(&mut self, out: &mut O, lines: &[super::Line]) -> io::Result<()> {
-        if self.drawn > 0 {
-            queue!(out, cursor::MoveUp(self.drawn))?;
+    /// Terminal rows the last frame takes on a `columns` wide terminal, which
+    /// reflows lines that no longer fit. `None` counts one row per line.
+    fn rows(&self, columns: Option<u16>) -> u16 {
+        let rows = |w: usize| match columns {
+            Some(c) => w.max(1).div_ceil(usize::from(c).max(1)),
+            None => 1,
+        };
+        self.widths.iter().map(|w| rows(*w)).sum::<usize>() as u16
+    }
+
+    fn draw<O: Write>(
+        &mut self,
+        out: &mut O,
+        lines: &[super::Line],
+        columns: Option<u16>,
+    ) -> io::Result<()> {
+        if self.full {
+            queue!(
+                out,
+                cursor::MoveTo(0, 0),
+                terminal::Clear(terminal::ClearType::All)
+            )?;
+        } else {
+            let drawn = self.rows(columns);
+            if drawn > 0 {
+                queue!(out, cursor::MoveUp(drawn))?;
+            }
+            queue!(
+                out,
+                cursor::MoveToColumn(0),
+                terminal::Clear(terminal::ClearType::FromCursorDown)
+            )?;
         }
-        queue!(
-            out,
-            cursor::MoveToColumn(0),
-            terminal::Clear(terminal::ClearType::FromCursorDown)
-        )?;
         for line in lines {
             write!(out, "{}\r\n", line.ansi())?;
         }
-        self.drawn = lines.len() as u16;
+        self.widths = lines
+            .iter()
+            .map(|l| super::atoms::visible_width(&l.text()))
+            .collect();
         out.flush()
     }
 }
@@ -113,21 +164,40 @@ pub fn drive<W: Widget, O: Write>(
     keys: &mut dyn KeySource,
     out: &mut O,
 ) -> io::Result<Option<W::Output>> {
-    let mut frame = Frame { drawn: 0 };
+    let full = widget.fullscreen();
+    let mut frame = Frame {
+        full,
+        widths: Vec::new(),
+    };
+    if full {
+        queue!(out, terminal::EnterAlternateScreen)?;
+    }
+    let mut columns = terminal::size().ok().map(|(c, _)| c);
     queue!(out, cursor::Hide)?;
-    frame.draw(out, &widget.render())?;
+    frame.draw(out, &widget.render(), columns)?;
     let result = loop {
-        let Some(key) = keys.next_key()? else {
+        let Some(input) = keys.next_input()? else {
             break None;
         };
-        let step = widget.on_key(key);
-        frame.draw(out, &widget.render())?;
+        let step = match input {
+            Input::Key(key) => widget.on_key(key),
+            Input::Resize(c, r) => {
+                // The terminal reflowed the old frame at the new width.
+                columns = Some(c);
+                widget.on_resize(c, r);
+                Step::Continue
+            }
+        };
+        frame.draw(out, &widget.render(), columns)?;
         match step {
             Step::Continue => {}
             Step::Done(v) => break Some(v),
             Step::Cancel => break None,
         }
     };
+    if full {
+        queue!(out, terminal::LeaveAlternateScreen)?;
+    }
     queue!(out, cursor::Show)?;
     out.flush()?;
     Ok(result)
@@ -223,5 +293,34 @@ mod tests {
             drive(&mut Echo(String::new()), &mut keys, &mut Vec::<u8>::new()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn resize_moves_up_over_the_reflowed_frame() {
+        struct Keys(VecDeque<Input>);
+        impl KeySource for Keys {
+            fn next_key(&mut self) -> io::Result<Option<KeyEvent>> {
+                unreachable!()
+            }
+            fn next_input(&mut self) -> io::Result<Option<Input>> {
+                Ok(self.0.pop_front())
+            }
+        }
+        struct Wide;
+        impl Widget for Wide {
+            type Output = ();
+            fn on_key(&mut self, _: KeyEvent) -> Step<()> {
+                Step::Continue
+            }
+            fn render(&self) -> Vec<Line> {
+                vec![Line::plain("x".repeat(20)), Line::plain("y")]
+            }
+        }
+        let mut out = Vec::new();
+        let mut keys = Keys([Input::Resize(10, 5)].into());
+        drive(&mut Wide, &mut keys, &mut out).unwrap();
+        // 20 cells on 10 columns take two rows, plus one for `y`.
+        let screen = String::from_utf8_lossy(&out);
+        assert!(screen.contains("\x1b[3A"), "{screen:?}");
     }
 }

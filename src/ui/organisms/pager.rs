@@ -87,6 +87,18 @@ impl<'a> Pager<'a> {
         (view, width)
     }
 
+    /// Lays the text out again for a `columns` x `rows` terminal, keeping the
+    /// scroll position.
+    fn resize(&mut self, columns: usize, rows: usize) {
+        let (left, top) = self.view.position();
+        let (view, width) = Self::view(&self.text, columns, rows, self.wrapped);
+        self.view = view;
+        self.columns = width;
+        self.rows = rows;
+        self.view.scroll_to(left);
+        self.view.scroll_top_to(top);
+    }
+
     fn toggle_wrap(&mut self) {
         if !is_boxed_table(&self.text) {
             return;
@@ -198,6 +210,14 @@ impl Widget for Pager<'_> {
         self.view.on_key(key)
     }
 
+    fn fullscreen(&self) -> bool {
+        true
+    }
+
+    fn on_resize(&mut self, columns: u16, rows: u16) {
+        self.resize(usize::from(columns), usize::from(rows));
+    }
+
     fn render(&self) -> Vec<Line> {
         let mut out = self.view.render();
         out.push(self.status());
@@ -275,6 +295,16 @@ mod tests {
         assert_eq!(p.render()[4].text(), "│    │ klmnopqrst │");
         feed(&mut p, [key(KeyCode::Char('w'))]);
         assert!(p.view.can_scroll_horizontally());
+    }
+
+    #[test]
+    fn resize_relays_out_and_keeps_position() {
+        let wide = "x".repeat(100);
+        let mut p = Pager::new(&wide, 40, 24);
+        feed(&mut p, [key(KeyCode::Right)]);
+        p.on_resize(30, 24);
+        assert_eq!(p.view.position(), (8, 0));
+        assert_eq!(p.render()[0].text().len(), 29);
     }
 
     #[test]

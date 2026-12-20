@@ -116,6 +116,16 @@ impl Viewport {
         self
     }
 
+    /// `(first column, first body line)`, 0-based.
+    pub fn position(&self) -> (usize, usize) {
+        (self.left, self.top)
+    }
+
+    /// Moves the first visible body line to `top`, within bounds.
+    pub fn scroll_top_to(&mut self, top: usize) {
+        self.top = top.min(self.max_top());
+    }
+
     /// Moves the first visible column to `left`, within bounds.
     pub fn scroll_to(&mut self, left: usize) {
         self.left = left.min(self.max_left());

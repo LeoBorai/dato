@@ -104,6 +104,15 @@ pub trait Widget {
     fn on_key(&mut self, key: KeyEvent) -> Step<Self::Output>;
 
     fn render(&self) -> Vec<Line>;
+
+    /// Whether the widget takes over the whole screen, which it gets back on
+    /// exit, instead of drawing a block below the cursor.
+    fn fullscreen(&self) -> bool {
+        false
+    }
+
+    /// The terminal is now `columns` x `rows`. Called before the redraw.
+    fn on_resize(&mut self, _columns: u16, _rows: u16) {}
 }
 
 /// Esc, or Ctrl-C (which arrives as a key while the terminal is in raw mode).
