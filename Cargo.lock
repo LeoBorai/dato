@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "dato"
-version = "0.0.19"
+version = "0.0.20"
 dependencies = [
  "assert_cmd",
  "chrono",
