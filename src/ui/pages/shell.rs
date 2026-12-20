@@ -241,7 +241,7 @@ impl ShellPage {
             }
             return false;
         }
-        if key.modifiers.contains(KeyModifiers::ALT)
+        if key.modifiers.contains(KeyModifiers::CONTROL)
             && let KeyCode::Char(c @ '1'..='3') = key.code
         {
             self.focus_panel(c);

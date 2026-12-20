@@ -324,3 +324,32 @@ impl TextEditor {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(e: &mut TextEditor, code: KeyCode, mods: KeyModifiers) {
+        e.on_key(
+            KeyEvent::new(code, mods),
+            &SchemaCache::default(),
+            Scope::Sql,
+        );
+    }
+
+    #[test]
+    fn history_answers_to_ctrl_and_alt() {
+        for mods in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            let mut history = InputHistory::default();
+            history.push("select 1;");
+            history.push("select 2;");
+            let mut e = TextEditor::new(history);
+            press(&mut e, KeyCode::Up, mods);
+            assert_eq!(e.buffer.text(), "select 2;");
+            press(&mut e, KeyCode::Up, mods);
+            assert_eq!(e.buffer.text(), "select 1;");
+            press(&mut e, KeyCode::Down, mods);
+            assert_eq!(e.buffer.text(), "select 2;");
+        }
+    }
+}

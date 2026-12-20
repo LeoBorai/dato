@@ -187,7 +187,7 @@ MySQL and PostgreSQL would commit it.
 
 The shell has three numbered panels: **[1]** the editor, for SQL, **[2]** the results and
 **[3]** the console, for the commands that start with `\` (`\d`, `\T csv`, `\connect`...; `help`
-and `quit` work too). Alt+1, Alt+2 and Alt+3 focus them from anywhere (plain `1`, `2`, `3` from the
+and `quit` work too). Ctrl+1, Ctrl+2 and Ctrl+3 focus them from anywhere (plain `1`, `2`, `3` from the
 results), and clicking a panel does too. The top row is split evenly between the editor and the
 console; the one with the focus takes 70% of it and the other 30%.
 
@@ -198,7 +198,7 @@ console completes commands and their arguments (formats, files, databases).
 |---|---|
 | Enter | New line, keeping the indentation (accepts a suggestion when the list is open) |
 | Alt+Enter, F5, Ctrl+Enter | Run the statement (Ctrl+Enter needs a terminal with the kitty keyboard protocol) |
-| Ctrl+Up / Ctrl+Down (or Alt+Up / Alt+Down) | Earlier / later statements from the history (Up/Down in the console) |
+| Ctrl+Up / Ctrl+Down (⌥+↑ / ⌥+↓ on macOS, where Ctrl+arrows belong to Mission Control) | Earlier / later statements from the history (Up/Down in the console) |
 | Tab | Complete keywords, schemas, tables, columns and commands |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl-J | New line (same as Enter) |

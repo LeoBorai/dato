@@ -23,6 +23,15 @@ pub struct StatusBar<'a> {
     pub wrapped: bool,
 }
 
+/// The keys of the history: Option on a Mac, where Ctrl+arrows are taken by the system.
+fn history_keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌥+↑/↓ history"
+    } else {
+        "Ctrl+↑/↓ history"
+    }
+}
+
 impl StatusBar<'_> {
     fn text(&self) -> String {
         if let Some(notice) = self.notice {
@@ -40,7 +49,10 @@ impl StatusBar<'_> {
             "[3] Console · Enter run command · ↑/↓ history · Tab complete · PgUp/PgDn scroll · Ctrl-X clear · [1] editor · [2] results · Ctrl-C quit"
                 .to_string()
         } else {
-            "[1] Editor · Alt+Enter/F5 run · Ctrl+↑/↓ history · Ctrl-D delete line · Ctrl-X clear · Tab complete · F2 full screen · Ctrl-O $EDITOR · Alt+2 results · Alt+3 console · Ctrl-C quit".to_string()
+            format!(
+                "[1] Editor · Alt+Enter/F5 run · {} · Ctrl-D delete line · Ctrl-X clear · Tab complete · F2 full screen · Ctrl-O $EDITOR · Ctrl+2 results · Ctrl+3 console · Ctrl-C quit",
+                history_keys()
+            )
         }
     }
 
