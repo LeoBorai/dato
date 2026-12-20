@@ -4,7 +4,7 @@ use std::time::Duration;
 use crossterm::cursor::{MoveTo, Show};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -34,10 +34,12 @@ use crate::tui::session::{Output, PromptInfo, Session};
 use crate::tui::{self, interrupt};
 use crate::ui::organisms::{is_boxed_table, wrap_table};
 
-/// Entries kept in the results pane.
+/// Results kept, one per statement run.
 const KEPT: usize = 100;
-/// Tallest the editor grows, in lines.
-const EDITOR_LINES: usize = 8;
+/// Share of the body the query panel takes while typing, in percent.
+const EDITOR_SHARE: u16 = 30;
+/// And while the results are focused, which gives them 80%.
+const EDITOR_SHARE_RESULTS: u16 = 20;
 /// Most suggestions shown at once.
 const MENU_ROWS: usize = 10;
 /// Lines moved by the mouse wheel.
@@ -45,10 +47,15 @@ const WHEEL: usize = 3;
 /// Cells moved by Left/Right in the results pane.
 const H_STEP: usize = 8;
 
-/// One thing in the results pane.
+/// What one statement produced.
+struct Group {
+    /// The statement as typed.
+    sql: String,
+    entries: Vec<Entry>,
+}
+
+/// One thing in the results panel.
 enum Entry {
-    /// A statement as typed.
-    Query(String),
     /// Text with color escapes.
     Text(String),
     /// A boxed table, which can be wrapped, and the page it belongs to.
@@ -159,18 +166,22 @@ pub fn run(session: Session) -> i32 {
 
 struct App {
     session: Session,
-    entries: Vec<Entry>,
+    /// One group per statement run; `shown` is the one on screen.
+    results: Vec<Group>,
+    shown: usize,
     input: Buffer,
     history: InputHistory,
     menu: Option<Menu>,
     focus: Focus,
     wrapped: bool,
     running: bool,
+    /// The query panel takes the whole screen.
+    modal: bool,
+    /// Asked whether to quit, after a first Ctrl-C.
+    confirm_quit: bool,
     /// First visible line of the results, and first visible cell.
     scroll: usize,
     left: usize,
-    /// Keep the newest output in view.
-    follow: bool,
     /// Measured by the last draw.
     view_h: usize,
     view_w: usize,
@@ -178,31 +189,36 @@ struct App {
     content_w: usize,
     editor_left: usize,
     editor_top: usize,
-    /// The line to scroll to once it is laid out.
-    jump: Option<usize>,
+    /// Where the panels were drawn, for mouse clicks.
+    editor_area: Rect,
+    results_area: Rect,
 }
 
 impl App {
     fn new(session: Session) -> Self {
         Self {
             session,
-            entries: Vec::new(),
+            results: Vec::new(),
+            shown: 0,
             input: Buffer::default(),
             history: InputHistory::load(paths::history_file()),
             menu: None,
             focus: Focus::Editor,
-            wrapped: false,
+            // Wide tables fit the panel instead of running off its edge.
+            wrapped: true,
             running: false,
+            modal: false,
+            confirm_quit: false,
             scroll: 0,
             left: 0,
-            follow: true,
             view_h: 0,
             view_w: 0,
             total: 0,
             content_w: 0,
             editor_left: 0,
             editor_top: 0,
-            jump: None,
+            editor_area: Rect::default(),
+            results_area: Rect::default(),
         }
     }
 
@@ -224,6 +240,15 @@ impl App {
                 }
                 Event::Mouse(m) => {
                     match m.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            let at = Position::new(m.column, m.row);
+                            if self.editor_area.contains(at) {
+                                self.focus = Focus::Editor;
+                            } else if self.results_area.contains(at) {
+                                self.focus = Focus::Results;
+                                self.menu = None;
+                            }
+                        }
                         MouseEventKind::ScrollUp => self.scroll_by(-(WHEEL as isize)),
                         MouseEventKind::ScrollDown => self.scroll_by(WHEEL as isize),
                         MouseEventKind::ScrollLeft => self.scroll_left(-(H_STEP as isize)),
@@ -242,33 +267,47 @@ impl App {
 
     // ---- results pane ----
 
-    fn push(&mut self, entry: Entry) {
-        self.entries.push(entry);
-        if self.entries.len() > KEPT {
-            self.entries.remove(0);
+    /// Starts the result of a statement and shows it from the top.
+    fn begin(&mut self, sql: String) {
+        self.results.push(Group {
+            sql,
+            entries: Vec::new(),
+        });
+        if self.results.len() > KEPT {
+            self.results.remove(0);
         }
-        self.follow = true;
+        self.show(self.results.len() - 1);
     }
 
-    fn lines(&self, width: usize) -> (Vec<Line<'static>>, Vec<usize>) {
+    fn show(&mut self, index: usize) {
+        self.shown = index.min(self.results.len().saturating_sub(1));
+        self.scroll = 0;
+        self.left = 0;
+    }
+
+    /// Adds to the newest result.
+    fn push(&mut self, entry: Entry) {
+        if self.results.is_empty() {
+            self.begin(String::new());
+        }
+        if let Some(group) = self.results.last_mut() {
+            group.entries.push(entry);
+        }
+        self.shown = self.results.len() - 1;
+    }
+
+    fn lines(&self, width: usize) -> Vec<Line<'static>> {
         let dim = Style::default().fg(Color::DarkGray);
-        let server = self.server();
         let mut lines = Vec::new();
-        let mut starts = Vec::new();
-        for entry in &self.entries {
-            starts.push(lines.len());
+        let Some(group) = self.results.get(self.shown) else {
+            return lines;
+        };
+        for entry in &group.entries {
             match entry {
-                Entry::Query(q) => {
-                    for (i, mut l) in highlight(q, server).into_iter().enumerate() {
-                        l.spans
-                            .insert(0, Span::styled(if i == 0 { "▶ " } else { "↩ " }, dim));
-                        lines.push(l);
-                    }
-                }
                 Entry::Text(t) => lines.extend(ansi::parse(t)),
                 Entry::Table { text, page } => {
                     let text = if self.wrapped {
-                        wrap_table(text, width.saturating_sub(1)).unwrap_or_else(|| text.clone())
+                        wrap_table(text, width).unwrap_or_else(|| text.clone())
                     } else {
                         text.clone()
                     };
@@ -278,18 +317,14 @@ impl App {
                         lines.push(Line::styled(note, dim));
                     }
                 }
-                Entry::Status(s) => {
-                    lines.push(Line::styled(s.clone(), dim));
-                    lines.push(Line::default());
-                }
+                Entry::Status(s) => lines.push(Line::styled(s.clone(), dim)),
                 Entry::Error(e) => {
                     let text = format!("⚠ Error: {e}");
                     lines.push(Line::styled(text, Style::default().fg(Color::Red)));
-                    lines.push(Line::default());
                 }
             }
         }
-        (lines, starts)
+        lines
     }
 
     fn max_scroll(&self) -> usize {
@@ -299,7 +334,6 @@ impl App {
     fn scroll_by(&mut self, delta: isize) {
         let max = self.max_scroll();
         self.scroll = self.scroll.saturating_add_signed(delta).min(max);
-        self.follow = self.scroll >= max;
     }
 
     fn scroll_left(&mut self, delta: isize) {
@@ -311,20 +345,65 @@ impl App {
 
     fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
-        let editor_lines = self.input.line_count().min(EDITOR_LINES);
-        let [header, results, editor, footer] = Layout::vertical([
+        let [header, body, footer] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(editor_lines as u16 + 1),
+            Constraint::Min(3),
             Constraint::Length(1),
         ])
         .areas(area);
-
         self.draw_header(f, header);
-        self.draw_results(f, results);
-        self.draw_editor(f, editor);
+        self.results_area = Rect::default();
+        self.editor_area = body;
+        if self.modal {
+            self.draw_editor(f, body);
+            self.draw_menu(f, body);
+        } else {
+            let percent = match self.focus {
+                Focus::Editor => EDITOR_SHARE,
+                Focus::Results => EDITOR_SHARE_RESULTS,
+            };
+            let share = (body.height * percent / 100)
+                .max(3)
+                .min(body.height.saturating_sub(3));
+            let [editor, results] =
+                Layout::vertical([Constraint::Length(share), Constraint::Min(1)]).areas(body);
+            self.editor_area = editor;
+            self.results_area = results;
+            self.draw_results(f, results);
+            self.draw_editor(f, editor);
+            self.draw_menu(f, editor);
+        }
         self.draw_footer(f, footer);
-        self.draw_menu(f, results, editor);
+        if self.confirm_quit {
+            self.draw_quit(f);
+        }
+    }
+
+    fn draw_quit(&self, f: &mut Frame) {
+        let screen = f.area();
+        let width = 46.min(screen.width);
+        let height = 7.min(screen.height);
+        let rect = Rect::new(
+            screen.x + (screen.width - width) / 2,
+            screen.y + (screen.height - height) / 2,
+            width,
+            height,
+        );
+        let dim = Style::default().fg(Color::DarkGray);
+        let lines = vec![
+            Line::from("Close dato and disconnect?")
+                .style(Style::default().add_modifier(Modifier::BOLD)),
+            Line::default(),
+            Line::from("Enter  close and disconnect"),
+            Line::from("Esc    keep working"),
+            Line::styled("Ctrl-C force quit, dropping the connection", dim),
+        ];
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Yellow))
+            .title(" Quit ");
+        f.render_widget(ClearWidget, rect);
+        f.render_widget(Paragraph::new(lines).block(block), rect);
     }
 
     fn draw_header(&self, f: &mut Frame, area: Rect) {
@@ -334,48 +413,67 @@ impl App {
         f.render_widget(Paragraph::new(line), area);
     }
 
+    fn panel(&self, title: String, focused: bool) -> Block<'static> {
+        let border = if focused {
+            Style::default().fg(Color::Cyan)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(border)
+            .title(title)
+    }
+
     fn draw_results(&mut self, f: &mut Frame, area: Rect) {
-        let (lines, starts) = self.lines(area.width as usize);
-        self.view_h = area.height as usize;
-        self.view_w = area.width as usize;
+        let mut title = " Results".to_string();
+        if !self.results.is_empty() {
+            title += &format!(" {}/{}", self.shown + 1, self.results.len());
+            let sql = self.results[self.shown].sql.lines().next().unwrap_or("");
+            let room = (area.width as usize).saturating_sub(title.len() + 30);
+            if !sql.is_empty() && room > 8 {
+                let cut: String = sql.chars().take(room).collect();
+                let dots = if cut.len() < sql.len() { "…" } else { "" };
+                title += &format!(" · {cut}{dots}");
+            }
+        }
+        let outer = self.panel(String::new(), self.focus == Focus::Results);
+        let inner = outer.inner(area);
+        let lines = self.lines(inner.width as usize);
+        self.view_h = inner.height as usize;
+        self.view_w = inner.width as usize;
         self.total = lines.len();
         self.content_w = lines.iter().map(Line::width).max().unwrap_or(0);
-        if let Some(entry) = self.jump.take()
-            && let Some(start) = starts.get(entry)
-        {
-            self.scroll = *start;
-            self.follow = false;
-        }
-        let max = self.max_scroll();
-        self.scroll = if self.follow {
-            max
-        } else {
-            self.scroll.min(max)
-        };
+        self.scroll = self.scroll.min(self.max_scroll());
         self.left = self.left.min(self.content_w.saturating_sub(self.view_w));
+        if self.total > self.view_h {
+            let end = (self.scroll + self.view_h).min(self.total);
+            title += &format!(" · lines {}-{end} of {}", self.scroll + 1, self.total);
+        }
+        if self.content_w > self.view_w {
+            let end = (self.left + self.view_w).min(self.content_w);
+            title += &format!(" · cols {}-{end} of {}", self.left + 1, self.content_w);
+        }
+        title.push(' ');
+        f.render_widget(outer.title(title), area);
         let visible: Vec<Line> = lines
             .into_iter()
             .skip(self.scroll)
             .take(self.view_h)
             .collect();
-        f.render_widget(Paragraph::new(visible).scroll((0, self.left as u16)), area);
+        f.render_widget(Paragraph::new(visible).scroll((0, self.left as u16)), inner);
     }
 
     fn draw_editor(&mut self, f: &mut Frame, area: Rect) {
         let dim = Style::default().fg(Color::DarkGray);
-        let block = Block::default().borders(Borders::TOP).border_style(dim);
-        let title = if self.focus == Focus::Editor {
-            " query "
+        let title = if self.modal {
+            " Command/Query · full screen (F2 to close) "
         } else {
-            " query (Esc/i to edit) "
+            " Command/Query "
         };
-        f.render_widget(block.title(title), area);
-        let inner = Rect::new(
-            area.x,
-            area.y + 1,
-            area.width,
-            area.height.saturating_sub(1),
-        );
+        let outer = self.panel(title.to_string(), self.focus == Focus::Editor);
+        let inner = outer.inner(area);
+        f.render_widget(outer, area);
         let [gutter, text] =
             Layout::horizontal([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
 
@@ -431,50 +529,44 @@ impl App {
         } else if self.focus == Focus::Results {
             let wrap = if self.wrapped { "w unwrap" } else { "w wrap" };
             format!(
-                "arrows/jk scroll · PgUp/PgDn · g/G · {wrap} · Alt+←/→ page · q/Esc/i back to the query"
+                "arrows/jk scroll · g/G · [ ] previous/next result · {wrap} · Alt+←/→ page · q/Esc/i back to the query"
             )
         } else {
-            let pos = if self.total > self.view_h {
-                let end = (self.scroll + self.view_h).min(self.total);
-                format!(" · lines {}-{end} of {}", self.scroll + 1, self.total)
-            } else {
-                String::new()
-            };
-            format!(
-                "Enter run · Ctrl-J newline · Tab complete · Ctrl-O editor · PgUp/PgDn scroll · Esc results · Ctrl-D quit{pos}"
-            )
+            "Enter run · Ctrl-J newline · Tab complete · F2 full screen · Ctrl-O editor · Esc results · PgUp/PgDn scroll · Ctrl-D quit".to_string()
         };
         f.render_widget(Paragraph::new(Line::styled(text, dim)), area);
     }
 
-    fn draw_menu(&self, f: &mut Frame, results: Rect, editor: Rect) {
+    /// Suggestions for the text at the cursor: under its line when there is
+    /// room, above it otherwise.
+    fn draw_menu(&self, f: &mut Frame, editor: Rect) {
         let Some(menu) = &self.menu else { return };
-        let room = editor.y.saturating_sub(results.y);
-        if room < 3 {
-            return;
-        }
-        let rows = menu.items.len().min(MENU_ROWS).min(room as usize - 2);
+        let screen = f.area();
         let name_w = menu
             .items
             .iter()
             .map(|c| UnicodeWidthStr::width(c.value.as_str()))
             .max()
             .unwrap_or(0);
-        let width = (name_w + 12).clamp(24, 60).min(f.area().width as usize) as u16;
-        let (row, col) = self.input.position();
-        let _ = row;
-        let (fragment, _) = self.input.text().split_at(self.input.cursor());
-        let start_col = {
-            let from = fragment.rfind('\n').map_or(0, |i| i + 1);
-            let line_before = &fragment[from..];
-            let start = menu.start.saturating_sub(from).min(line_before.len());
-            UnicodeWidthStr::width(&line_before[..start])
+        let width = (name_w + 12).clamp(24, 60).min(screen.width as usize) as u16;
+        let (row, _) = self.input.position();
+        let before = &self.input.text()[..self.input.cursor()];
+        let line_from = before.rfind('\n').map_or(0, |i| i + 1);
+        let start = menu.start.clamp(line_from, before.len());
+        let start_col = UnicodeWidthStr::width(&before[line_from..start]);
+        let x = (editor.x + 3 + start_col as u16)
+            .saturating_sub(self.editor_left as u16)
+            .min(screen.width.saturating_sub(width));
+
+        let want = menu.items.len().min(MENU_ROWS) as u16 + 2;
+        let cursor_y = editor.y + 1 + (row - self.editor_top) as u16;
+        let below_room = screen.bottom().saturating_sub(cursor_y + 2);
+        let rect = if below_room >= want.min(5) {
+            Rect::new(x, cursor_y + 1, width, want.min(below_room))
+        } else {
+            let h = want.min(cursor_y.saturating_sub(screen.y + 1));
+            Rect::new(x, cursor_y - h, width, h)
         };
-        let _ = col;
-        let x = (2 + start_col).saturating_sub(self.editor_left) as u16;
-        let x = x.min(f.area().width.saturating_sub(width));
-        let height = rows as u16 + 2;
-        let rect = Rect::new(x, editor.y.saturating_sub(height), width, height);
 
         let dim = Style::default().fg(Color::DarkGray);
         let items: Vec<ListItem> = menu
@@ -512,6 +604,29 @@ impl App {
 
     /// Returns whether to quit.
     fn on_key(&mut self, screen: &mut Screen, key: KeyEvent) -> bool {
+        let ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.confirm_quit {
+            match key.code {
+                _ if ctrl_c => {
+                    // Second time: leave now, without closing the connection.
+                    leave();
+                    std::process::exit(130);
+                }
+                KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                    let _ = self.session.handle("\\disconnect");
+                    return true;
+                }
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => self.confirm_quit = false,
+                _ => {}
+            }
+            return false;
+        }
+        if ctrl_c {
+            self.confirm_quit = true;
+            self.menu = None;
+            return false;
+        }
         match self.focus {
             Focus::Editor => self.on_editor_key(screen, key),
             Focus::Results => self.on_results_key(key),
@@ -529,9 +644,6 @@ impl App {
             return false;
         }
         match key.code {
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.focus = Focus::Editor
-            }
             KeyCode::Char('q' | 'i') | KeyCode::Esc | KeyCode::Enter => self.focus = Focus::Editor,
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
@@ -544,6 +656,8 @@ impl App {
             KeyCode::Home => self.left = 0,
             KeyCode::End => self.scroll_left(self.content_w as isize),
             KeyCode::Char('w') => self.wrapped = !self.wrapped,
+            KeyCode::Char('[') | KeyCode::Char('p') => self.show(self.shown.saturating_sub(1)),
+            KeyCode::Char(']') | KeyCode::Char('n') => self.show(self.shown + 1),
             _ => {}
         }
         false
@@ -560,15 +674,17 @@ impl App {
                 }
                 self.input.delete();
             }
-            KeyCode::Char('c') if ctrl => {
+            KeyCode::Char('x') if ctrl => {
                 self.input.clear();
                 self.menu = None;
                 self.history.reset();
             }
             KeyCode::Char('l') if ctrl => {
-                self.entries.clear();
-                self.follow = true;
+                self.results.clear();
+                self.shown = 0;
             }
+            KeyCode::F(2) => self.modal = !self.modal,
+            KeyCode::Char('f') if ctrl => self.modal = !self.modal,
             KeyCode::Char('o') if ctrl => self.open_external(screen),
             KeyCode::Char('j') if ctrl => self.newline(),
             KeyCode::Char('a') if ctrl => self.input.home(),
@@ -598,7 +714,11 @@ impl App {
             }
             KeyCode::Esc => {
                 if self.menu.take().is_none() {
-                    self.focus = Focus::Results;
+                    if self.modal {
+                        self.modal = false;
+                    } else {
+                        self.focus = Focus::Results;
+                    }
                 }
             }
             KeyCode::Tab => match &mut self.menu {
@@ -735,8 +855,9 @@ impl App {
             return false;
         }
         self.history.push(&text);
-        self.input.clear();
-        self.push(Entry::Query(text.clone()));
+        // The statement stays in the panel to be edited and run again.
+        self.begin(text.clone());
+        self.modal = false;
 
         self.running = true;
         let _ = screen.terminal.draw(|f| self.draw(f));
@@ -749,6 +870,8 @@ impl App {
             let _ = event::read();
         }
         self.running = false;
+        // Look at what came back.
+        self.focus = Focus::Results;
         self.apply(screen, outputs)
     }
 
@@ -783,19 +906,19 @@ impl App {
         quit
     }
 
-    /// Scrolls to the `n`-th newest result.
+    /// Shows the `n`-th newest result that has a table.
     fn recall_result(&mut self, n: usize) {
         let found = self
-            .entries
+            .results
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, e)| matches!(e, Entry::Table { .. }))
+            .filter(|(_, g)| g.entries.iter().any(|e| matches!(e, Entry::Table { .. })))
             .nth(n.saturating_sub(1))
             .map(|(i, _)| i);
         match found {
             Some(i) => {
-                self.jump = Some(i);
+                self.show(i);
                 self.focus = Focus::Results;
             }
             None => self.push(Entry::Error(format!("no result {n} back"))),
@@ -814,23 +937,24 @@ impl App {
         }
     }
 
-    /// Reads the next (or previous) page of the newest limited result.
+    /// Reads the next (or previous) page of the limited result on screen.
     fn turn(&mut self, next: bool) {
-        let Some(i) = self
-            .entries
-            .iter()
-            .rposition(|e| matches!(e, Entry::Table { page: Some(p), .. } if p.is_partial()))
-        else {
+        let Self {
+            results,
+            session,
+            shown,
+            ..
+        } = self;
+        let Some(group) = results.get_mut(*shown) else {
             return;
         };
-        let Self {
-            entries, session, ..
-        } = self;
-        let Entry::Table {
-            text,
-            page: Some(page),
-        } = &mut entries[i]
-        else {
+        let Some((text, page)) = group.entries.iter_mut().find_map(|e| match e {
+            Entry::Table {
+                text,
+                page: Some(page),
+            } if page.is_partial() => Some((text, page)),
+            _ => None,
+        }) else {
             return;
         };
         let offset = match (next, page.has_next(), page.has_previous()) {

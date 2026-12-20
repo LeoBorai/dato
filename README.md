@@ -191,18 +191,24 @@ MySQL and PostgreSQL would commit it.
 | Alt-Enter | Submit regardless |
 | Tab | Complete keywords, schemas, tables, columns and commands |
 | Ctrl-O, or end the input with `\e` | Edit in `$VISUAL` / `$EDITOR` (default `vi`) |
-| Ctrl-C | Cancel a running query, or clear the input |
+| Ctrl-C | Cancel a running query; otherwise ask to close and disconnect (Enter), press again to force quit |
+| Ctrl-X | Clear the query |
 | Ctrl-J | Add a line |
 | Up / Down | Move between lines; on the first or last line, browse earlier queries |
 | Ctrl-D | Exit |
 | PageUp / PageDown, mouse wheel | Scroll the results |
 | Esc | Focus the results (`i`, `q` or Esc go back to the query) |
+| F2, Ctrl-F | Query panel full screen, and back |
 
-The interactive shell is a full-screen app: past results stay in a scrollable pane
-above the query editor and are laid out again when the terminal is resized. With the
-results focused, arrows or `h`/`j`/`k`/`l` scroll, `g`/`G` jump to the top or bottom,
-and `w` wraps the long cells of tables so they fit the width. `\last [n]` scrolls to
-the n-th newest result. Suggestions open above the editor, so they never hide your query.
+The interactive shell is a full-screen app with two panels: the command/query panel on top (30% of
+the height) and the result of the statement on the bottom (70%). Running a statement focuses the results, which then take 80%; Esc, `i` or `q` bring the query panel back to 30%. The query stays in
+its panel after it runs, so you can edit it and run it again; Ctrl-X clears it. F2 (or
+Ctrl-F) turns the query panel into a full-screen modal, and running a statement closes it.
+Tables are wrapped to the width of the panel. With the results focused (Esc), arrows or
+`h`/`j`/`k`/`l` scroll, `g`/`G` jump to the top or bottom, `w` switches wrapping off and
+on, and `[` / `]` show the previous or next result. `\last [n]` shows the n-th newest
+table. Suggestions open next to the cursor. Both panels
+are laid out again when the terminal is resized.
 
 ### Row limit
 

@@ -37,10 +37,6 @@ impl Buffer {
         self.cursor = self.text.len();
     }
 
-    pub fn line_count(&self) -> usize {
-        self.text.split('\n').count()
-    }
-
     /// `(row, display column)` of the cursor.
     pub fn position(&self) -> (usize, usize) {
         let before = &self.text[..self.cursor];
