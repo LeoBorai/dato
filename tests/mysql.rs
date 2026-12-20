@@ -262,3 +262,142 @@ fn interrupt_stops_long_running_select() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(c.execute("select 1").is_ok());
 }
+
+mod export {
+    use dato::client::{self, ConnectOptions};
+    use dato::render::Format;
+    use dato::tui::session::{Output, Session};
+
+    use super::fresh_db;
+
+    const SETUP: &str = "\
+        create table parent(id int primary key, name varchar(50), ok boolean, score double);
+        create table child(id int auto_increment primary key, parent_id int, data blob,
+            twice int generated always as (id * 2) stored,
+            constraint child_parent foreign key (parent_id) references parent(id));
+        create index child_twice on child(twice);
+        create view names as select name from parent;
+        create view shouted as select upper(name) as name from names;
+        insert into parent values (1, concat('a,\"b\"', char(10), 'x;'), 1, 2.5),
+            (2, '', 0, null), (3, null, null, 1.5);
+        insert into child(parent_id, data) values (1, x'00ff'), (2, null);";
+
+    const PARENT: &str = "select id, name, hex(name), name is null, ok, score \
+                          from parent order by id;";
+
+    fn session(name: &str, sql: &str) -> Option<Session> {
+        let opts = fresh_db(name)?;
+        let c = client::open(&ConnectOptions::MySql(opts)).unwrap();
+        let mut s = Session::new(c, Format::Tsv, false);
+        if !sql.is_empty() {
+            run(&mut s, sql);
+        }
+        Some(s)
+    }
+
+    fn run(s: &mut Session, input: &str) -> String {
+        s.handle(input)
+            .into_iter()
+            .map(|o| match o {
+                Output::Text(t) => t,
+                Output::Error(e) => panic!("{input}: {e}"),
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sql_dump_recreates_the_database() {
+        let Some(mut from) = session("export_dump_from", SETUP) else {
+            return;
+        };
+        let mut to = session("export_dump_to", "").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("all.sql");
+
+        let done = run(&mut from, &format!("\\export @{}", file.display()));
+        assert!(done.starts_with("Exported 2 tables and 5 rows"), "{done}");
+        run(&mut to, "set foreign_key_checks = 0;");
+        run(&mut to, &format!("\\import @{}", file.display()));
+
+        for query in [
+            PARENT,
+            "select id, parent_id, hex(data), twice from child order by id;",
+            "select * from shouted order by 1;",
+            "select table_name, table_type from information_schema.tables \
+             where table_schema = database() order by 1;",
+            "select index_name, column_name from information_schema.statistics \
+             where table_schema = database() order by 1, 2;",
+        ] {
+            assert_eq!(run(&mut to, query), run(&mut from, query), "{query}");
+        }
+        // The dump gives back the setting of the session that loaded it.
+        assert!(run(&mut to, "select @@foreign_key_checks;").contains('0'));
+    }
+
+    #[test]
+    fn dump_keeps_foreign_key_checks_of_the_loading_session() {
+        let Some(mut from) = session("export_fk_from", SETUP) else {
+            return;
+        };
+        let mut to = session("export_fk_to", "").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("all.sql");
+        run(&mut from, &format!("\\export @{}", file.display()));
+
+        // On: the dump switches them off for the load and back on after it.
+        run(&mut to, "set foreign_key_checks = 1;");
+        run(&mut to, &format!("\\import @{}", file.display()));
+        assert!(run(&mut to, "select @@foreign_key_checks;").contains('1'));
+    }
+
+    #[test]
+    fn data_files_round_trip() {
+        let Some(mut from) = session("export_files_from", SETUP) else {
+            return;
+        };
+        run(
+            &mut from,
+            "delete from child; delete from parent where id = 3;",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let schema = "create table parent(id int primary key, name varchar(50), \
+                      ok boolean, score double);";
+        for ext in ["csv", "json", "parquet"] {
+            let file = dir.path().join(format!("parent.{ext}"));
+            run(&mut from, &format!("\\export @{}", file.display()));
+            let mut to = session(&format!("export_files_to_{ext}"), schema).unwrap();
+            run(&mut to, &format!("\\import @{}", file.display()));
+            assert_eq!(run(&mut to, PARENT), run(&mut from, PARENT), "{ext}");
+        }
+    }
+
+    #[test]
+    fn star_writes_a_file_per_table() {
+        let Some(mut from) = session("export_star", SETUP) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let done = run(&mut from, &format!("\\export @{}/*.parquet", out.display()));
+        assert!(done.starts_with("Exported 2 tables and 5 rows"), "{done}");
+        assert!(out.join("parent.parquet").is_file());
+        assert!(out.join("child.parquet").is_file());
+    }
+
+    #[test]
+    fn export_reads_only() {
+        let Some(mut from) = session("export_readonly", SETUP) else {
+            return;
+        };
+        let before = run(&mut from, "select count(*) from parent;");
+        let dir = tempfile::tempdir().unwrap();
+        run(
+            &mut from,
+            &format!("\\export @{}", dir.path().join("a.sql").display()),
+        );
+        assert_eq!(run(&mut from, "select count(*) from parent;"), before);
+        // The session's own setting is untouched.
+        assert!(run(&mut from, "select @@foreign_key_checks;").contains('1'));
+    }
+}

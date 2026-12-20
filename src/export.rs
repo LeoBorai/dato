@@ -417,6 +417,52 @@ mod tests {
     }
 
     #[test]
+    fn dump_loads_with_foreign_keys_on_and_leaves_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("all.sql");
+        // The child is created, and filled, before the table it points to.
+        let mut from = session(
+            "create table child(id integer primary key, p integer references parent(id));
+             create table parent(id integer primary key);
+             insert into parent values (1);
+             insert into child values (1, 1);",
+        );
+        run(&mut from, &format!("\\export @{}", file.display()));
+
+        let mut to = session("pragma foreign_keys = on;");
+        run(&mut to, &format!("\\import @{}", file.display()));
+        let query = "select * from child;";
+        assert_eq!(run(&mut to, query), run(&mut from, query));
+        assert!(run(&mut to, "pragma foreign_keys;").contains('1'));
+        // Still enforced afterwards.
+        assert!(fails(&mut to, "insert into child values (2, 99);").contains("FOREIGN KEY"));
+    }
+
+    #[test]
+    fn dump_with_a_dangling_reference_loads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("all.sql");
+        let mut from = session(
+            "pragma foreign_keys = off;
+             create table parent(id integer primary key);
+             create table child(id integer primary key, p integer references parent(id));
+             insert into child values (1, 99);",
+        );
+        run(&mut from, &format!("\\export @{}", file.display()));
+
+        let mut to = session("");
+        let e = fails(&mut to, &format!("\\import @{}", file.display()));
+        assert!(e.contains("FOREIGN KEY"), "{e}");
+        assert_eq!(
+            run(&mut to, "select count(*) as n from sqlite_master;"),
+            "n\n0\n"
+        );
+        // No transaction is left open.
+        run(&mut to, "begin;");
+        run(&mut to, "rollback;");
+    }
+
+    #[test]
     fn data_files_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut from = session(SETUP);

@@ -351,9 +351,11 @@ impl Client for SqliteClient {
         {
             return Err(ClientError::Unsupported(format!("no such table: {t}")));
         }
-        // Rows go in table by table, whatever references what.
-        plan.before.push("PRAGMA foreign_keys=OFF".into());
-        plan.after.push("PRAGMA foreign_keys=ON".into());
+        // Rows go in table by table, whatever references what. Foreign keys are
+        // checked at `COMMIT`, and the session's own setting is left alone.
+        plan.before.push("BEGIN".into());
+        plan.before.push("PRAGMA defer_foreign_keys=ON".into());
+        plan.after.push("COMMIT".into());
         Ok(plan)
     }
 
