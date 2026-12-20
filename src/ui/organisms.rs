@@ -21,6 +21,6 @@ pub use editor_panel::EditorPanel;
 pub use modal::{ConfirmModal, NoticeModal, PasswordModal};
 pub use quit_dialog::draw_quit_dialog;
 pub use results_panel::{Entry, ResultsKey, ResultsPanel};
-pub use status_bar::StatusBar;
+pub use status_bar::{REPO_URL, StatusBar};
 pub use table_wrap::{is_boxed_table, wrap_table};
 pub use welcome::{Welcome, WelcomeChoice, WelcomeItem};

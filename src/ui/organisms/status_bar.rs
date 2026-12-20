@@ -2,12 +2,16 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use ratatui::text::Line;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::cell_modal;
 use crate::ui::atoms::Panel;
+
+/// Where to contribute.
+pub const REPO_URL: &str = "https://github.com/LeoBorai/dato";
+const LINK_TEXT: &str = "Contribute";
 
 /// What decides the text.
 pub struct StatusBar<'a> {
@@ -40,8 +44,30 @@ impl StatusBar<'_> {
         }
     }
 
-    pub fn draw(&self, f: &mut Frame, area: Rect) {
+    /// Draws the hints, and at the right end the link to contribute with the
+    /// version. Returns where the link is, for clicks.
+    pub fn draw(&self, f: &mut Frame, area: Rect) -> Rect {
         let dim = Style::default().fg(Color::DarkGray);
-        f.render_widget(Paragraph::new(Line::styled(self.text(), dim)), area);
+        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let right = (LINK_TEXT.len() + 2 + version.len()) as u16;
+        if area.width <= right + 8 {
+            f.render_widget(Paragraph::new(Line::styled(self.text(), dim)), area);
+            return Rect::default();
+        }
+        let left = Rect::new(area.x, area.y, area.width - right - 1, 1);
+        f.render_widget(Paragraph::new(Line::styled(self.text(), dim)), left);
+        let at = Rect::new(area.right() - right, area.y, right, 1);
+        let link = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(LINK_TEXT, link),
+                Span::raw("  "),
+                Span::styled(version, Style::default().fg(Color::Yellow)),
+            ])),
+            at,
+        );
+        Rect::new(at.x, at.y, LINK_TEXT.len() as u16, 1)
     }
 }

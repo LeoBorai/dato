@@ -6,6 +6,7 @@
 //! the panel block.
 
 pub mod ansi;
+pub mod browser;
 pub mod clipboard;
 pub mod input_history;
 pub mod json_style;

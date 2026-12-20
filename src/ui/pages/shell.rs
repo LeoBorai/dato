@@ -19,11 +19,11 @@ use crate::render::stacked_table;
 use crate::server::Server;
 use crate::tui::session::{Output, PromptInfo, Session};
 use crate::tui::{self, interrupt};
-use crate::ui::atoms::{InputHistory, Panel, ansi};
+use crate::ui::atoms::{InputHistory, Panel, ansi, browser};
 use crate::ui::molecules::{Edit, Scope};
 use crate::ui::organisms::{
-    CellKey, CellModal, ConsoleKey, ConsolePanel, EditorPanel, Entry, ResultsKey, ResultsPanel,
-    StatusBar, draw_quit_dialog, is_boxed_table,
+    CellKey, CellModal, ConsoleKey, ConsolePanel, EditorPanel, Entry, REPO_URL, ResultsKey,
+    ResultsPanel, StatusBar, draw_quit_dialog, is_boxed_table,
 };
 use crate::ui::screen::{Screen, leave};
 use crate::ui::templates::shell_layout;
@@ -76,6 +76,8 @@ struct ShellPage {
     loading: bool,
     /// What is being run is a command: its output goes to the console.
     to_console: bool,
+    /// Where the link to contribute was drawn.
+    link: Rect,
 }
 
 impl ShellPage {
@@ -95,6 +97,7 @@ impl ShellPage {
             notice: None,
             loading: false,
             to_console: false,
+            link: Rect::default(),
         }
     }
 
@@ -134,7 +137,9 @@ impl ShellPage {
         if self.cell.is_some() {
             return;
         }
-        if self.console.area.contains(at) {
+        if self.link.contains(at) {
+            browser::open(REPO_URL);
+        } else if self.console.area.contains(at) {
             self.focus = Panel::Console;
             self.close_menus();
         } else if self.editor.area.contains(at) {
@@ -174,7 +179,7 @@ impl ShellPage {
                 self.editor.draw_menu(f);
             }
         }
-        StatusBar {
+        self.link = StatusBar {
             notice: self.notice.as_deref(),
             cell_open: self.cell.is_some(),
             running: self.running,
