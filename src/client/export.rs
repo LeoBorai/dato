@@ -5,9 +5,10 @@
 //! cannot write. `\export` itself only ever holds a [`ReadOnlyClient`], which
 //! has no way to run an arbitrary statement.
 
-use super::{Client, ClientError, ExportPlan, ExportTable, ResultSet, StatementResult, Value};
 use crate::import::data::{Cell, ColumnType, literal, quote_ident};
 use crate::server::Server;
+
+use super::{Client, ClientError, ExportPlan, ExportTable, ResultSet, StatementResult, Value};
 
 /// The server-specific steps of an export. Every client implements it; a new
 /// client gets a compile error until it supplies the required ones.
