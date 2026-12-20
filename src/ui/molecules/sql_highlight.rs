@@ -7,6 +7,14 @@ use crate::editor::spans_with;
 use crate::server::Server;
 use crate::ui::atoms::ansi;
 
+/// `text` as colored spans, on one line, with its whitespace as typed.
+pub fn sql_spans(text: &str, server: Server) -> Vec<Span<'static>> {
+    spans_with(text, server)
+        .into_iter()
+        .map(|(style, token)| Span::styled(token, ansi::from_nu(&style)))
+        .collect()
+}
+
 /// `text` with SQL highlighting, one line per line break. Spaces show as `·`
 /// and each line break as `↵`, both dimmed.
 pub fn sql_highlight(text: &str, server: Server) -> Vec<Line<'static>> {

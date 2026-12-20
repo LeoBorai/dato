@@ -13,7 +13,7 @@ pub mod text_editor;
 
 pub use find_text::{FindText, wrap_lines};
 pub use labeled_field::{Choice, FieldInput, LabeledField};
-pub use sql_highlight::sql_highlight;
+pub use sql_highlight::{sql_highlight, sql_spans};
 pub use suggestion_menu::SuggestionMenu;
 pub use table_lines::TableLines;
 pub use text_editor::{Edit, Scope, TextEditor};

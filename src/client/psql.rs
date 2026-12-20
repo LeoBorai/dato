@@ -236,8 +236,8 @@ impl PsqlClient {
         self.client
             .query(
                 "SELECT k.attnum::int2, c.confrelid::regclass::text, ra.attname::text, a.attname::text \
-                 FROM pg_constraint c, \
-                      unnest(c.conkey, c.confkey) AS k(attnum, ref_attnum) \
+                 FROM pg_constraint c \
+                 CROSS JOIN LATERAL unnest(c.conkey, c.confkey) AS k(attnum, ref_attnum) \
                  JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.ref_attnum \
                  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum \
                  WHERE c.contype = 'f' AND c.conrelid = $1",

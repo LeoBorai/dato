@@ -161,7 +161,8 @@ impl ShellPage {
             (Some(console), Some(results)) => {
                 self.results
                     .draw(f, results, self.focus == Panel::Results, self.loading);
-                self.console.draw(f, console, self.focus == Panel::Console);
+                self.console
+                    .draw(f, console, self.focus == Panel::Console, server);
                 self.editor
                     .draw(f, areas.editor, self.focus == Panel::Editor, false, server);
                 if self.focus == Panel::Console {
@@ -232,10 +233,9 @@ impl ShellPage {
                 CellKey::Close => self.cell = None,
                 CellKey::Copied => self.notice = Some("Copied the cell".into()),
                 CellKey::Goto(sql) => {
-                    // Show the statement in the editor, and run it.
+                    // Run it, leaving the editor as the user wrote it.
                     self.cell = None;
-                    self.editor.editor.buffer.set(&sql);
-                    return self.run_text(screen, sql, false);
+                    return self.run_text(screen, sql, false, false);
                 }
                 CellKey::Keep => {}
             }
@@ -301,7 +301,7 @@ impl ShellPage {
         };
         match pressed {
             ConsoleKey::Done => {}
-            ConsoleKey::Run(text) => return self.run_text(screen, text, true),
+            ConsoleKey::Run(text) => return self.run_text(screen, text, true, true),
             ConsoleKey::Escape => self.focus = Panel::Results,
             ConsoleKey::ClearResults => self.results.clear(),
         }
@@ -358,16 +358,20 @@ impl ShellPage {
         }
         // The statement stays in the panel to be edited and run again.
         let command = is_command(&text);
-        self.run_text(screen, text, command)
+        self.run_text(screen, text, command, true)
     }
 
     /// Runs a statement or command and shows what came back. Returns whether
     /// to quit.
-    fn run_text(&mut self, screen: &mut Screen, text: String, command: bool) -> bool {
-        if command {
-            self.console.editor.history.push(&text);
-        } else {
-            self.editor.editor.history.push(&text);
+    fn run_text(&mut self, screen: &mut Screen, text: String, command: bool, typed: bool) -> bool {
+        // Only what the user wrote is kept to be recalled; statements the shell
+        // makes up (following a foreign key) are listed in the console only.
+        if typed {
+            if command {
+                self.console.editor.history.push(&text);
+            } else {
+                self.editor.editor.history.push(&text);
+            }
         }
         self.console.record(&text, command);
         // A command shows in the console; only a statement starts a result.

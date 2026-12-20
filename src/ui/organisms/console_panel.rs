@@ -8,9 +8,10 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::server::Server;
 use crate::tui::session::SchemaCache;
 use crate::ui::atoms::{InputHistory, panel_block};
-use crate::ui::molecules::{Edit, Scope, TextEditor};
+use crate::ui::molecules::{Edit, Scope, TextEditor, sql_spans};
 
 /// Entries kept.
 const KEPT: usize = 500;
@@ -166,7 +167,7 @@ impl ConsolePanel {
     }
 
     /// The entries newest next to the input line at the bottom.
-    pub fn draw(&mut self, f: &mut Frame, area: Rect, focused: bool) {
+    pub fn draw(&mut self, f: &mut Frame, area: Rect, focused: bool, server: Server) {
         self.area = area;
         let dim = Style::default().fg(Color::DarkGray);
         let outer = panel_block(" [3] Console ".into(), focused);
@@ -187,12 +188,11 @@ impl ConsolePanel {
                 spans.push(Span::styled(" │ ", dim));
             }
             let one_line = entry.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let style = if entry.is_command {
-                Style::default().fg(Color::Cyan)
+            if entry.is_command {
+                spans.push(Span::styled(one_line, Style::default().fg(Color::Cyan)));
             } else {
-                Style::default()
-            };
-            spans.push(Span::styled(one_line, style));
+                spans.extend(sql_spans(&one_line, server));
+            }
             all.push(Line::from(spans));
             all.extend(entry.output.iter().cloned());
         }
