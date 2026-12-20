@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 
-use crate::client::{Client, ExportPlan, ExportTable, ResultSet, StatementResult, Value};
-use crate::import::data::{BATCH_BYTES, BATCH_ROWS, Cell, ColumnType, literal, quote_ident};
+use crate::client::export::as_bool;
+use crate::client::{Client, ExportPlan, ExportTable, ReadOnlyClient, ResultSet};
+use crate::import::data::{BATCH_BYTES, BATCH_ROWS};
 use crate::import::{self, Cancel, FileFormat, ImportError as Error, Progress};
-use crate::server::Server;
 
 mod parquet;
 mod text;
@@ -46,15 +46,14 @@ pub fn run(
             "`*` writes every table to its own CSV, JSON or Parquet file",
         ));
     }
-    // Everything below reads one snapshot, and cannot write to the database.
-    client.begin_read_only()?;
-    let result = write(client, path, format, table, each, cancel, progress);
-    client.end_read_only();
-    result
+    // Everything below reads one snapshot, and cannot write to the database: it
+    // only has a `ReadOnlyClient`, which ends the transaction when it is dropped.
+    let mut client = ReadOnlyClient::begin(client)?;
+    write(&mut client, path, format, table, each, cancel, progress)
 }
 
 fn write(
-    client: &mut dyn Client,
+    client: &mut ReadOnlyClient,
     path: &Path,
     format: FileFormat,
     table: Option<&str>,
@@ -69,13 +68,13 @@ fn write(
         None => Some(import::table_name(path)),
     };
     let table = match table {
-        Some(t) => Some(find_table(client, t)?),
+        Some(t) => Some(client.resolve_table(&t)?),
         None => None,
     };
     if !each {
         refuse_existing(path)?;
     }
-    let plan = client.export_plan(table.as_deref())?;
+    let plan = client.plan(table.as_deref())?;
     match format {
         FileFormat::Sql => dump(client, &plan, path, cancel, progress),
         _ if each => every_table(client, &plan, path, format, cancel, progress),
@@ -97,19 +96,6 @@ fn write(
 fn count(n: usize, what: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} {what}{s}")
-}
-
-/// The table `name` refers to. Only PostgreSQL tells names apart by case.
-fn find_table(client: &mut dyn Client, name: String) -> Result<String, Error> {
-    if client.server() == Server::PostgreSql {
-        return Ok(name);
-    }
-    let tables = client.tables(None)?;
-    if tables.contains(&name) {
-        return Ok(name);
-    }
-    let other = tables.into_iter().find(|t| t.eq_ignore_ascii_case(&name));
-    Ok(other.unwrap_or(name))
 }
 
 fn refuse_existing(path: &Path) -> Result<(), Error> {
@@ -140,67 +126,13 @@ fn create(
     Ok(())
 }
 
-/// Every row of the columns `table` can be given back.
-fn rows(client: &mut dyn Client, table: &ExportTable) -> Result<ResultSet, Error> {
-    let server = client.server();
-    let columns: Vec<String> = table
-        .columns
-        .iter()
-        .map(|c| quote_ident(server, c))
-        .collect();
-    let sql = format!(
-        "SELECT {} FROM {}",
-        columns.join(", "),
-        quote_ident(server, &table.name)
-    );
-    match client.execute(&sql)?.pop() {
-        Some(StatementResult::Rows(rs)) => Ok(rs),
-        _ => Err(invalid(format!("cannot read table {}", table.name))),
-    }
-}
-
 /// Whether column `i` of `rs` is declared boolean.
 fn is_boolean(rs: &ResultSet, i: usize) -> bool {
     rs.meta.get(i).is_some_and(|m| m.boolean)
 }
 
-/// The value of a boolean column as a boolean: `0`/`1`, or PostgreSQL's `f`/`t`.
-fn as_bool(v: &Value) -> Option<bool> {
-    match v {
-        Value::Integer(0) => Some(false),
-        Value::Integer(1) => Some(true),
-        Value::Text(t) if t == "f" => Some(false),
-        Value::Text(t) if t == "t" => Some(true),
-        _ => None,
-    }
-}
-
-/// The SQL literal that gives `value` back.
-fn sql_literal(server: Server, value: &Value, boolean: bool) -> Result<String, Error> {
-    let cell = match value {
-        Value::Null => Cell::Null,
-        v if boolean && as_bool(v).is_some() => Cell::Bool(as_bool(v) == Some(true)),
-        Value::Integer(i) => Cell::Number(i.to_string()),
-        Value::Real(r) if r.is_finite() => Cell::Number(format!("{r:?}")),
-        // SQLite reads an overflowing literal as infinity.
-        Value::Real(r) if server == Server::Sqlite => {
-            Cell::Number(if *r > 0.0 { "9e999" } else { "-9e999" }.into())
-        }
-        Value::Real(r) if r.is_nan() => Cell::Text("NaN".into()),
-        Value::Real(r) => Cell::Text(if *r > 0.0 { "Infinity" } else { "-Infinity" }.into()),
-        Value::Numeric(n) => Cell::Number(n.clone()),
-        Value::Text(t) if t.contains('\0') => {
-            return Err(invalid("text with NUL characters cannot be written as SQL"));
-        }
-        Value::Text(t) => Cell::Text(t.clone()),
-        Value::Blob(b) => Cell::Bytes(b.clone()),
-    };
-    // Any type but `Text` leaves numbers unquoted.
-    Ok(literal(server, ColumnType::Integer, &cell))
-}
-
 fn insert_statements(
-    server: Server,
+    client: &ReadOnlyClient,
     table: &ExportTable,
     rs: &ResultSet,
     path: &Path,
@@ -209,7 +141,7 @@ fn insert_statements(
     let columns: Vec<String> = table
         .columns
         .iter()
-        .map(|c| quote_ident(server, c))
+        .map(|c| client.quote_ident(c))
         .collect();
     let overriding = if table.overriding {
         " OVERRIDING SYSTEM VALUE"
@@ -218,7 +150,7 @@ fn insert_statements(
     };
     let head = format!(
         "INSERT INTO {} ({}){overriding} VALUES\n",
-        quote_ident(server, &table.name),
+        client.quote_ident(&table.name),
         columns.join(", ")
     );
     let mut sql = head.clone();
@@ -227,8 +159,9 @@ fn insert_statements(
         let values = row
             .iter()
             .enumerate()
-            .map(|(c, v)| sql_literal(server, v, is_boolean(rs, c)))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|(c, v)| client.sql_literal(v, is_boolean(rs, c)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(invalid)?;
         if pending > 0 {
             sql.push_str(",\n");
         }
@@ -252,13 +185,12 @@ fn skipped(plan: &ExportPlan) -> String {
 }
 
 fn dump(
-    client: &mut dyn Client,
+    client: &mut ReadOnlyClient,
     plan: &ExportPlan,
     path: &Path,
     cancel: &Cancel,
     progress: &mut dyn Progress,
 ) -> Result<String, Error> {
-    let server = client.server();
     let total = plan.tables.len();
     let mut n = 0;
     create(path, |out| {
@@ -273,9 +205,9 @@ fn dump(
         for (i, table) in plan.tables.iter().enumerate() {
             cancel.check()?;
             progress.advance(i, total, "tables");
-            let rs = rows(client, table)?;
+            let rs = client.rows(table)?;
             n += rs.rows.len();
-            insert_statements(server, table, &rs, path, out)?;
+            insert_statements(client, table, &rs, path, out)?;
         }
         for stmt in &plan.after {
             writeln!(out, "{stmt};").map_err(io)?;
@@ -293,12 +225,12 @@ fn dump(
 
 /// Writes one table to a CSV, JSON or Parquet file. Returns its row count.
 fn data_file(
-    client: &mut dyn Client,
+    client: &mut ReadOnlyClient,
     table: &ExportTable,
     path: &Path,
     format: FileFormat,
 ) -> Result<usize, Error> {
-    let rs = rows(client, table)?;
+    let rs = client.rows(table)?;
     let fail = |e: String| invalid(format!("table {}: {e}", table.name));
     create(path, |out| {
         match format {
@@ -314,7 +246,7 @@ fn data_file(
 
 /// `dir/*.ext`: one file per table into `dir`, which is created when missing.
 fn every_table(
-    client: &mut dyn Client,
+    client: &mut ReadOnlyClient,
     plan: &ExportPlan,
     path: &Path,
     format: FileFormat,

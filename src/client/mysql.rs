@@ -12,8 +12,8 @@ use crate::server::Server;
 use crate::sql::split_statements_with;
 
 use super::{
-    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, ExportPlan, ExportTable,
-    ForeignKey, Interrupt, Relation, RelationKind, ResultSet, StatementResult, Value,
+    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, Export, ExportPlan,
+    ExportTable, ForeignKey, Interrupt, Relation, RelationKind, ResultSet, StatementResult, Value,
 };
 
 pub use options::MySqlOptions;
@@ -342,83 +342,6 @@ impl Client for MySqlClient {
         Ok(out)
     }
 
-    fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError> {
-        let mut plan = ExportPlan::default();
-        let db = self
-            .names("SELECT DATABASE()", Params::Empty)?
-            .pop()
-            .filter(|d| !d.is_empty())
-            .ok_or_else(|| ClientError::Unsupported("no database selected".into()))?;
-        let tables = self.names(
-            "SELECT TABLE_NAME FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' \
-               AND (? IS NULL OR TABLE_NAME = ?) ORDER BY 1",
-            Params::Positional(vec![table.into(), table.into()]),
-        )?;
-        if let Some(t) = table
-            && tables.is_empty()
-        {
-            return Err(ClientError::Unsupported(format!("no such table: {t}")));
-        }
-        for name in tables {
-            let rs = self.query_set(
-                &format!("SHOW CREATE TABLE {}", quote_ident(&name)),
-                Params::Empty,
-            )?;
-            let create = rs.rows.first().and_then(|r| r.get(1)).map(text);
-            let columns = self.names(
-                "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
-                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
-                   AND EXTRA NOT LIKE '%VIRTUAL GENERATED%' \
-                   AND EXTRA NOT LIKE '%STORED GENERATED%' \
-                 ORDER BY ORDINAL_POSITION",
-                Params::Positional(vec![name.as_str().into()]),
-            )?;
-            plan.tables.push(ExportTable {
-                create: create.unwrap_or_default(),
-                name,
-                columns,
-                overriding: false,
-            });
-        }
-        // Saved in the loading session, which may not have the checks on.
-        plan.before
-            .push("SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0".into());
-        if table.is_none() {
-            let views = self.query_set(
-                "SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS \
-                 WHERE TABLE_SCHEMA = DATABASE() ORDER BY 1",
-                Params::Empty,
-            )?;
-            // Without the database name, so the dump loads into any database.
-            let qualifier = format!("{}.", quote_ident(&db));
-            let views = views
-                .rows
-                .iter()
-                .map(|r| (text(&r[0]), text(&r[1]).replace(&qualifier, "")))
-                .collect();
-            for (name, body) in by_dependency(views) {
-                plan.after
-                    .push(format!("CREATE VIEW {} AS {body}", quote_ident(&name)));
-            }
-            let other = self.query_set(
-                "SELECT 'trigger', TRIGGER_NAME FROM information_schema.TRIGGERS \
-                   WHERE TRIGGER_SCHEMA = DATABASE() \
-                 UNION ALL SELECT LOWER(ROUTINE_TYPE), ROUTINE_NAME \
-                   FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()",
-                Params::Empty,
-            )?;
-            plan.skipped = other
-                .rows
-                .iter()
-                .map(|r| format!("{} {}", text(&r[0]), text(&r[1])))
-                .collect();
-        }
-        plan.after
-            .push("SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS".into());
-        Ok(plan)
-    }
-
     fn databases(&mut self) -> Result<ResultSet, ClientError> {
         self.query_set(
             "SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ORDER BY 1",
@@ -533,6 +456,31 @@ impl Client for MySqlClient {
         Ok(rs.rows.iter().map(|r| (text(&r[0]), text(&r[1]))).collect())
     }
 
+    fn exporter(&mut self) -> &mut dyn Export {
+        self
+    }
+
+    fn interrupt_handle(&self) -> Arc<dyn Interrupt> {
+        Arc::new(MySqlInterrupt {
+            opts: self.opts.clone(),
+            id: self.conn.connection_id(),
+            interrupted: Arc::clone(&self.interrupted),
+        })
+    }
+
+    fn database(&self) -> Option<String> {
+        self.database.clone()
+    }
+
+    fn prompt_label(&self) -> String {
+        match &self.database {
+            Some(db) => format!("{}@{}/{db}", self.user, self.host),
+            None => format!("{}@{}", self.user, self.host),
+        }
+    }
+}
+
+impl Export for MySqlClient {
     fn begin_read_only(&mut self) -> Result<(), ClientError> {
         // `START TRANSACTION` would commit the one that is open, so ask first:
         // the server refuses to change the characteristics of a running one.
@@ -554,23 +502,81 @@ impl Client for MySqlClient {
         let _ = self.conn.query_drop("ROLLBACK");
     }
 
-    fn interrupt_handle(&self) -> Arc<dyn Interrupt> {
-        Arc::new(MySqlInterrupt {
-            opts: self.opts.clone(),
-            id: self.conn.connection_id(),
-            interrupted: Arc::clone(&self.interrupted),
-        })
-    }
-
-    fn database(&self) -> Option<String> {
-        self.database.clone()
-    }
-
-    fn prompt_label(&self) -> String {
-        match &self.database {
-            Some(db) => format!("{}@{}/{db}", self.user, self.host),
-            None => format!("{}@{}", self.user, self.host),
+    fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError> {
+        let mut plan = ExportPlan::default();
+        let db = self
+            .names("SELECT DATABASE()", Params::Empty)?
+            .pop()
+            .filter(|d| !d.is_empty())
+            .ok_or_else(|| ClientError::Unsupported("no database selected".into()))?;
+        let tables = self.names(
+            "SELECT TABLE_NAME FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' \
+               AND (? IS NULL OR TABLE_NAME = ?) ORDER BY 1",
+            Params::Positional(vec![table.into(), table.into()]),
+        )?;
+        if let Some(t) = table
+            && tables.is_empty()
+        {
+            return Err(ClientError::Unsupported(format!("no such table: {t}")));
         }
+        for name in tables {
+            let rs = self.query_set(
+                &format!("SHOW CREATE TABLE {}", quote_ident(&name)),
+                Params::Empty,
+            )?;
+            let create = rs.rows.first().and_then(|r| r.get(1)).map(text);
+            let columns = self.names(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+                   AND EXTRA NOT LIKE '%VIRTUAL GENERATED%' \
+                   AND EXTRA NOT LIKE '%STORED GENERATED%' \
+                 ORDER BY ORDINAL_POSITION",
+                Params::Positional(vec![name.as_str().into()]),
+            )?;
+            plan.tables.push(ExportTable {
+                create: create.unwrap_or_default(),
+                name,
+                columns,
+                overriding: false,
+            });
+        }
+        // Saved in the loading session, which may not have the checks on.
+        plan.before
+            .push("SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0".into());
+        if table.is_none() {
+            let views = self.query_set(
+                "SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS \
+                 WHERE TABLE_SCHEMA = DATABASE() ORDER BY 1",
+                Params::Empty,
+            )?;
+            // Without the database name, so the dump loads into any database.
+            let qualifier = format!("{}.", quote_ident(&db));
+            let views = views
+                .rows
+                .iter()
+                .map(|r| (text(&r[0]), text(&r[1]).replace(&qualifier, "")))
+                .collect();
+            for (name, body) in by_dependency(views) {
+                plan.after
+                    .push(format!("CREATE VIEW {} AS {body}", quote_ident(&name)));
+            }
+            let other = self.query_set(
+                "SELECT 'trigger', TRIGGER_NAME FROM information_schema.TRIGGERS \
+                   WHERE TRIGGER_SCHEMA = DATABASE() \
+                 UNION ALL SELECT LOWER(ROUTINE_TYPE), ROUTINE_NAME \
+                   FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()",
+                Params::Empty,
+            )?;
+            plan.skipped = other
+                .rows
+                .iter()
+                .map(|r| format!("{} {}", text(&r[0]), text(&r[1])))
+                .collect();
+        }
+        plan.after
+            .push("SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS".into());
+        Ok(plan)
     }
 }
 
