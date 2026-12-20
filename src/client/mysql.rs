@@ -377,7 +377,9 @@ impl Client for MySqlClient {
                 overriding: false,
             });
         }
-        plan.before.push("SET FOREIGN_KEY_CHECKS=0".into());
+        plan.before.push(
+            "SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0".into(),
+        );
         if table.is_none() {
             let views = self.query_set(
                 "SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS \
@@ -408,7 +410,8 @@ impl Client for MySqlClient {
                 .map(|r| format!("{} {}", text(&r[0]), text(&r[1])))
                 .collect();
         }
-        plan.after.push("SET FOREIGN_KEY_CHECKS=1".into());
+        plan.after
+            .push("SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS".into());
         Ok(plan)
     }
 
