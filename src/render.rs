@@ -98,6 +98,38 @@ pub fn stacked_table(rs: &ResultSet, colors: bool) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// A cell as the viewer shows it in full.
+pub struct CellText {
+    /// The value as stored.
+    pub raw: String,
+    /// The document pretty-printed, when the value is JSON.
+    pub pretty: Option<String>,
+}
+
+/// The cell at `row`, `col`: its text, and its pretty-printed form when it is
+/// a JSON document (a `JSON`/`JSONB` column, or text that holds an object or
+/// an array).
+pub fn cell_text(rs: &ResultSet, row: usize, col: usize) -> Option<CellText> {
+    let v = rs.rows.get(row)?.get(col)?;
+    let raw = match v {
+        Value::Null => "<null>".to_string(),
+        other => plain(other),
+    };
+    let parsed = match v {
+        Value::Text(t) if meta_of(rs, col).is_some_and(|m| m.json) => {
+            serde_json::from_str::<serde_json::Value>(t).ok()
+        }
+        Value::Text(t) if t.trim_start().starts_with(['{', '[']) => {
+            serde_json::from_str::<serde_json::Value>(t)
+                .ok()
+                .filter(|j| j.is_object() || j.is_array())
+        }
+        _ => None,
+    };
+    let pretty = parsed.and_then(|j| serde_json::to_string_pretty(&j).ok());
+    Some(CellText { raw, pretty })
+}
+
 /// Row `i` as a pretty-printed JSON object.
 pub fn row_json(rs: &ResultSet, i: usize) -> Option<String> {
     json::row_to_string(rs, i)

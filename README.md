@@ -207,11 +207,12 @@ console completes commands and their arguments (formats, files, databases).
 | Ctrl-C | Cancel a running query; otherwise ask to close and disconnect (Enter), press again to force quit |
 | Ctrl-D | Delete the current line (Ctrl+Z undoes it) |
 | Ctrl-X | Delete the whole text (Ctrl+Z undoes it) |
-| PageUp / PageDown | Scroll the results |
+| PageUp / PageDown | Scroll the results (the console, when it has the focus) |
 | Esc | Focus the results |
 
-The console lists the commands run in this session, newest next to its input line, as
-`YYYY-MM-DD HH:MM │ command`. Enter runs the line, Up/Down browse earlier commands, Tab completes (and takes the highlighted suggestion), and a
+The console lists the statements and commands run in this session, and prints the output of the commands (`\d`, `\T`, `help`...) under them; the results panel shows only what statements return. Entries read `YYYY-MM-DD HH:MM │ text`, the newest next to the input line; PageUp/PageDown scroll
+them. Enter runs the line, or writes the highlighted suggestion when the list is open and the typed
+word is not complete yet. Up/Down browse earlier commands, Tab completes, and a
 backslash is added for you when you start typing. Commands are kept in `~/.dato/history` along with the
 editor's statements, each panel browsing only its own.
 
@@ -221,8 +222,10 @@ its panel after it runs, so you can edit it and run it again; Ctrl-X clears it. 
 Ctrl-F) turns the query panel into a full-screen modal, and running a statement closes it.
 Tables scroll sideways when wider than the panel, and `w` wraps them to its width. They are compact (no frame around them and no lines between rows) and
 the header stays in place while the rows scroll. Column types are printed under the names in muted italics. With the results focused and the
-default table format, Up/Down highlight a row (clicking a row does the same; the mouse is not
-tracked otherwise, and the wheel does nothing); `c` or `y` copies that row as JSON, and so does Cmd+C
+default table format, the arrows (or `h`/`j`/`k`/`l`) move a highlighted cell (clicking a row selects it; the mouse is not
+tracked otherwise, and the wheel does nothing). Enter opens the cell in a modal: a JSON document shows
+pretty-printed, and Tab switches to the raw text; `/` finds text (`n` / `N` for the next and previous
+match), `c` copies the cell, Esc closes. `c` or `y` in the table copies the selected row as JSON, and so does Cmd+C
 in terminals that report it (kitty, WezTerm, Ghostty, iTerm2 with CSI u). `C` copies every row,
 through the terminal's clipboard support (OSC 52) and the system clipboard tool when one is
 installed. Ctrl+Left / Ctrl+Right turn the pages of a limited result; one request runs at a time,

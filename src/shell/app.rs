@@ -20,7 +20,7 @@ use ratatui::widgets::{
     ScrollbarOrientation, ScrollbarState,
 };
 use ratatui::{Frame, Terminal};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::ansi;
 use super::buffer::Buffer;
@@ -30,7 +30,7 @@ use crate::client::ResultSet;
 use crate::editor::{Candidate, Kind, candidates, external, spans_with};
 use crate::paging::ResultPage;
 use crate::paths;
-use crate::render::{Format, render_to_string, row_json, stacked_table};
+use crate::render::{Format, cell_text, render_to_string, row_json, stacked_table};
 use crate::server::Server;
 use crate::tui::session::{Output, PromptInfo, Session};
 use crate::tui::{self, interrupt};
@@ -69,6 +69,100 @@ enum Entry {
     Error(String),
 }
 
+/// A cell opened in a modal, to be read in full.
+struct CellView {
+    /// Column name, type and row, for the title.
+    title: String,
+    raw: String,
+    /// The document pretty-printed, when the cell is JSON.
+    pretty: Option<String>,
+    show_pretty: bool,
+    /// First line shown, among the wrapped lines.
+    scroll: usize,
+    /// Text typed to find, whether it is being typed, and where it matches:
+    /// line, first and last character.
+    query: String,
+    typing: bool,
+    matches: Vec<(usize, usize, usize)>,
+    current: usize,
+    /// Scroll to the current match on the next draw.
+    reveal: bool,
+    /// Size of the text area at the last draw.
+    height: usize,
+}
+
+impl CellView {
+    fn text(&self) -> &str {
+        match (&self.pretty, self.show_pretty) {
+            (Some(p), true) => p,
+            _ => &self.raw,
+        }
+    }
+
+    /// The text cut into lines of at most `width` characters: the line it
+    /// comes from, and the characters it takes.
+    fn wrapped(&self, width: usize) -> Vec<(usize, usize, usize)> {
+        let width = width.max(1);
+        let mut out = Vec::new();
+        for (i, line) in self.text().split('\n').enumerate() {
+            let n = line.chars().count();
+            let mut from = 0;
+            loop {
+                let to = (from + width).min(n);
+                out.push((i, from, to));
+                if to >= n {
+                    break;
+                }
+                from = to;
+            }
+        }
+        out
+    }
+
+    /// Looks for the query again, ignoring case, and goes to the first match.
+    fn find(&mut self) {
+        self.matches.clear();
+        self.current = 0;
+        if self.query.is_empty() {
+            return;
+        }
+        let lower = |s: &str| -> Vec<char> {
+            s.chars()
+                .map(|c| c.to_lowercase().next().unwrap_or(c))
+                .collect()
+        };
+        let needle = lower(&self.query);
+        let mut found = Vec::new();
+        for (i, line) in self.text().split('\n').enumerate() {
+            let hay = lower(line);
+            let mut at = 0;
+            while at + needle.len() <= hay.len() {
+                if hay[at..at + needle.len()] == needle[..] {
+                    found.push((i, at, at + needle.len()));
+                    at += needle.len();
+                } else {
+                    at += 1;
+                }
+            }
+        }
+        self.matches = found;
+        self.reveal = true;
+    }
+
+    fn step(&mut self, forward: bool) {
+        let n = self.matches.len();
+        if n == 0 {
+            return;
+        }
+        self.current = if forward {
+            (self.current + 1) % n
+        } else {
+            (self.current + n - 1) % n
+        };
+        self.reveal = true;
+    }
+}
+
 /// What the results panel shows.
 #[derive(Default)]
 struct Built {
@@ -78,6 +172,55 @@ struct Built {
     body: Vec<Line<'static>>,
     /// The row each body line belongs to.
     row_at: Vec<Option<usize>>,
+    /// Where each column of a table lies, in screen columns: from, to.
+    cols: Vec<(usize, usize)>,
+}
+
+/// The stretch of screen columns of each column of a table, read off the rule
+/// under its header, where `╪` marks the lines between columns.
+fn column_ranges(rule: &Line<'static>) -> Vec<(usize, usize)> {
+    let text: String = rule.spans.iter().map(|s| s.content.as_ref()).collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut at = 0;
+    for ch in text.chars() {
+        if ch == '╪' {
+            out.push((from, at));
+            from = at + 1;
+        }
+        at += UnicodeWidthChar::width(ch).unwrap_or(0);
+    }
+    out.push((from, at));
+    out
+}
+
+/// Gives the characters of `line` between screen columns `from` and `to` the
+/// `style`, on top of what they have.
+fn patch_range(line: &mut Line<'static>, from: usize, to: usize, style: Style) {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut col = 0;
+    for span in std::mem::take(&mut line.spans) {
+        let mut text = String::new();
+        let mut inside = false;
+        let flush = |text: &mut String, inside: bool, out: &mut Vec<Span<'static>>| {
+            if !text.is_empty() {
+                let base = span.style;
+                let style = if inside { base.patch(style) } else { base };
+                out.push(Span::styled(std::mem::take(text), style));
+            }
+        };
+        for ch in span.content.chars() {
+            let now = col >= from && col < to;
+            if now != inside {
+                flush(&mut text, inside, &mut out);
+            }
+            inside = now;
+            text.push(ch);
+            col += UnicodeWidthChar::width(ch).unwrap_or(0);
+        }
+        flush(&mut text, inside, &mut out);
+    }
+    line.spans = out;
 }
 
 /// Drops the first and last character of a table line: the outer border.
@@ -108,10 +251,14 @@ impl Built {
         let mut header = true;
         for mut line in lines {
             if header {
-                header = !starts(&line, '╞');
+                let rule = starts(&line, '╞');
+                header = !rule;
                 // The frame around the table goes; the lines inside stay.
                 if !starts(&line, '┌') {
                     trim_edges(&mut line);
+                    if rule {
+                        self.cols = column_ranges(&line);
+                    }
                     self.sticky.push(line);
                 }
             } else if starts(&line, '├') {
@@ -140,6 +287,10 @@ struct ConsoleEntry {
     /// `YYYY-MM-DD HH:MM`, local time.
     when: String,
     command: String,
+    /// A `\\` command, not a statement.
+    is_command: bool,
+    /// What a command printed, shown under it.
+    output: Vec<Line<'static>>,
 }
 
 /// Commands kept in the console.
@@ -284,6 +435,11 @@ struct App {
     /// of the rows on screen: the row each body line belongs to, and where the
     /// body starts.
     hover: Option<usize>,
+    /// The column of the selected cell, and where the columns lie.
+    cell: usize,
+    cols: Vec<(usize, usize)>,
+    /// A cell opened to be read in full.
+    view: Option<CellView>,
     row_at: Vec<Option<usize>>,
     body_y: u16,
     /// Shown in the footer until the next key.
@@ -301,6 +457,10 @@ struct App {
     console_redo: Vec<(String, usize)>,
     console_typing: bool,
     console_left: usize,
+    /// Lines the console is scrolled up from its newest.
+    console_scroll: usize,
+    /// What is being run is a command: its output goes to the console.
+    to_console: bool,
     /// Width of the line numbers beside the query, with their space.
     gutter_w: u16,
     /// For Ctrl+Z / Ctrl+Y: text and cursor before each edit.
@@ -336,6 +496,9 @@ impl App {
             editor_area: Rect::default(),
             results_area: Rect::default(),
             hover: None,
+            cell: 0,
+            cols: Vec::new(),
+            view: None,
             row_at: Vec::new(),
             body_y: 0,
             notice: None,
@@ -348,6 +511,8 @@ impl App {
             console_redo: Vec::new(),
             console_typing: false,
             console_left: 0,
+            console_scroll: 0,
+            to_console: false,
             gutter_w: 3,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -385,6 +550,9 @@ impl App {
 
     /// A left click: focuses the panel under it, and selects the row or log there.
     fn click(&mut self, at: Position) {
+        if self.view.is_some() {
+            return;
+        }
         if self.console_area.contains(at) {
             self.focus = Focus::Console;
             self.menu = None;
@@ -418,10 +586,26 @@ impl App {
         self.scroll = 0;
         self.left = 0;
         self.hover = None;
+        self.cell = 0;
     }
 
     /// Adds to the newest result.
     fn push(&mut self, entry: Entry) {
+        if self.to_console {
+            let lines = match entry {
+                Entry::Text(t) => ansi::parse(&t),
+                Entry::Table { text, .. } => ansi::parse(&text),
+                Entry::Status(s) => vec![Line::styled(s, Style::default().fg(Color::DarkGray))],
+                Entry::Error(e) => vec![Line::styled(
+                    format!("⚠ Error: {e}"),
+                    Style::default().fg(Color::Red),
+                )],
+            };
+            if let Some(last) = self.console.last_mut() {
+                last.output.extend(lines);
+            }
+            return;
+        }
         if self.results.is_empty() {
             self.begin(String::new());
         }
@@ -545,6 +729,212 @@ impl App {
         self.notice = Some(format!("Copied {what} as JSON"));
     }
 
+    /// Selects the cell `delta` columns away and brings it into view.
+    fn move_cell(&mut self, delta: isize) {
+        let last = self.cols.len().saturating_sub(1);
+        self.cell = self.cell.saturating_add_signed(delta).min(last);
+        if let Some(&(from, to)) = self.cols.get(self.cell) {
+            if from < self.left || to - from > self.view_w {
+                self.left = from;
+            } else if to > self.left + self.view_w {
+                self.left = to - self.view_w;
+            }
+        }
+    }
+
+    /// Opens the selected cell in a modal.
+    fn open_cell(&mut self) {
+        let (Some(set), Some(row)) = (self.current_set(), self.hover) else {
+            return;
+        };
+        let col = self.cell.min(set.columns.len().saturating_sub(1));
+        let Some(text) = cell_text(set, row, col) else {
+            return;
+        };
+        let ty = set
+            .meta
+            .get(col)
+            .and_then(|m| m.type_name.clone())
+            .map_or(String::new(), |t| format!(" ({t})"));
+        let title = format!(
+            "{}{ty} · row {}",
+            set.columns.get(col).map_or("", String::as_str),
+            row + 1
+        );
+        self.view = Some(CellView {
+            title,
+            show_pretty: text.pretty.is_some(),
+            raw: text.raw,
+            pretty: text.pretty,
+            scroll: 0,
+            query: String::new(),
+            typing: false,
+            matches: Vec::new(),
+            current: 0,
+            reveal: false,
+            height: 10,
+        });
+    }
+
+    fn on_cell_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(v) = self.view.as_mut() else { return };
+        if v.typing {
+            match key.code {
+                KeyCode::Esc => {
+                    v.typing = false;
+                    v.query.clear();
+                    v.find();
+                }
+                KeyCode::Enter => v.typing = false,
+                KeyCode::Backspace => {
+                    v.query.pop();
+                    v.find();
+                }
+                KeyCode::Char(c) if !ctrl => {
+                    v.query.push(c);
+                    v.find();
+                }
+                _ => {}
+            }
+            return;
+        }
+        let page = v.height.saturating_sub(1).max(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if v.query.is_empty() {
+                    self.view = None;
+                } else {
+                    v.query.clear();
+                    v.find();
+                }
+            }
+            KeyCode::Tab | KeyCode::Char('p') if v.pretty.is_some() => {
+                v.show_pretty = !v.show_pretty;
+                v.scroll = 0;
+                v.find();
+            }
+            KeyCode::Char('/') => v.typing = true,
+            KeyCode::Char('f') if ctrl => v.typing = true,
+            KeyCode::Char('n') => v.step(true),
+            KeyCode::Char('N') => v.step(false),
+            KeyCode::Up | KeyCode::Char('k') => v.scroll = v.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => v.scroll += 1,
+            KeyCode::PageUp => v.scroll = v.scroll.saturating_sub(page),
+            KeyCode::PageDown | KeyCode::Char(' ') => v.scroll += page,
+            KeyCode::Char('g') | KeyCode::Home => v.scroll = 0,
+            KeyCode::Char('G') | KeyCode::End => v.scroll = usize::MAX / 2,
+            KeyCode::Char('c' | 'y') => {
+                clipboard::copy(v.text());
+                self.notice = Some("Copied the cell".into());
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_cell(&mut self, f: &mut Frame) {
+        let Some(v) = self.view.as_mut() else { return };
+        let screen = f.area();
+        let width = (screen.width * 9 / 10).max(20).min(screen.width);
+        let height = (screen.height * 9 / 10).max(6).min(screen.height);
+        let rect = Rect::new(
+            screen.x + (screen.width - width) / 2,
+            screen.y + (screen.height - height) / 2,
+            width,
+            height,
+        );
+        let mode = match (&v.pretty, v.show_pretty) {
+            (Some(_), true) => " · JSON pretty (Tab: raw)",
+            (Some(_), false) => " · JSON raw (Tab: pretty)",
+            _ => "",
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan))
+            .title(format!(" {}{mode} ", v.title));
+        let inner = block.inner(rect);
+        f.render_widget(ClearWidget, rect);
+        f.render_widget(block, rect);
+        if inner.height < 2 {
+            return;
+        }
+        let text_h = inner.height as usize - 1;
+        let lines = v.wrapped(inner.width as usize);
+        v.height = text_h;
+        if v.reveal {
+            v.reveal = false;
+            if let Some(&(li, cs, _)) = v.matches.get(v.current)
+                && let Some(at) = lines
+                    .iter()
+                    .position(|&(l, a, b)| l == li && cs >= a && (cs < b || (a == b && cs == a)))
+                    .or_else(|| lines.iter().position(|&(l, _, _)| l == li))
+                && (at < v.scroll || at >= v.scroll + text_h)
+            {
+                v.scroll = at.saturating_sub(text_h / 2);
+            }
+        }
+        v.scroll = v.scroll.min(lines.len().saturating_sub(text_h));
+
+        let source: Vec<Vec<char>> = v.text().split('\n').map(|l| l.chars().collect()).collect();
+        let found = Style::default().bg(Color::Yellow).fg(Color::Black);
+        let here = Style::default().bg(Color::Cyan).fg(Color::Black);
+        let shown: Vec<Line> =
+            lines
+                .iter()
+                .skip(v.scroll)
+                .take(text_h)
+                .map(|&(li, a, b)| {
+                    let mut spans: Vec<Span> = Vec::new();
+                    let mut run = String::new();
+                    let mut run_style = Style::default();
+                    for (k, ch) in source[li][a..b].iter().enumerate() {
+                        let at = a + k;
+                        let style =
+                            v.matches
+                                .iter()
+                                .enumerate()
+                                .find(|&(_, &(l, s, e))| l == li && at >= s && at < e)
+                                .map_or(Style::default(), |(m, _)| {
+                                    if m == v.current { here } else { found }
+                                });
+                        if style != run_style && !run.is_empty() {
+                            spans.push(Span::styled(std::mem::take(&mut run), run_style));
+                        }
+                        run_style = style;
+                        run.push(*ch);
+                    }
+                    if !run.is_empty() {
+                        spans.push(Span::styled(run, run_style));
+                    }
+                    Line::from(spans)
+                })
+                .collect();
+        f.render_widget(
+            Paragraph::new(shown),
+            Rect::new(inner.x, inner.y, inner.width, text_h as u16),
+        );
+        let dim = Style::default().fg(Color::DarkGray);
+        let bar = if v.typing || !v.query.is_empty() {
+            let count = if v.matches.is_empty() {
+                "no match".to_string()
+            } else {
+                format!("{}/{}", v.current + 1, v.matches.len())
+            };
+            let cursor = if v.typing { "▏" } else { "" };
+            Line::from(vec![
+                Span::styled("/", Style::default().fg(Color::Cyan)),
+                Span::raw(format!("{}{cursor}", v.query)),
+                Span::styled(format!("  {count}"), dim),
+            ])
+        } else {
+            Line::styled("/ find · n/N next/previous · c copy · Esc close", dim)
+        };
+        f.render_widget(
+            Paragraph::new(bar),
+            Rect::new(inner.x, inner.y + text_h as u16, inner.width, 1),
+        );
+    }
+
     fn max_scroll(&self) -> usize {
         self.total.saturating_sub(self.view_h)
     }
@@ -609,6 +999,7 @@ impl App {
             }
         }
         self.draw_footer(f, footer);
+        self.draw_cell(f);
         if self.confirm_quit {
             self.draw_quit(f);
         }
@@ -689,6 +1080,8 @@ impl App {
         self.scroll = self.scroll.min(self.max_scroll());
         self.left = self.left.min(self.content_w.saturating_sub(self.view_w));
         self.row_at = built.row_at;
+        self.cols = built.cols.clone();
+        self.cell = self.cell.min(self.cols.len().saturating_sub(1));
         self.body_y = inner.y + sticky as u16;
         let rows = self.row_at.iter().flatten().max().map(|m| m + 1);
         if self.loading {
@@ -743,15 +1136,18 @@ impl App {
             .enumerate()
             .skip(self.scroll)
             .take(self.view_h)
-            .map(|(i, line)| match (self.row_at[i], self.hover) {
-                (Some(r), Some(h)) if r == h && self.focus == Focus::Results => {
-                    let mut line = line.style(highlight);
-                    for span in &mut line.spans {
-                        span.style = span.style.patch(highlight);
+            .map(|(i, mut line)| {
+                if let (Some(r), Some(h)) = (self.row_at[i], self.hover)
+                    && r == h
+                    && self.focus == Focus::Results
+                {
+                    // Only the selected cell; the whole row when it is unknown.
+                    match self.cols.get(self.cell) {
+                        Some(&(from, to)) => patch_range(&mut line, from, to, highlight),
+                        None => patch_range(&mut line, 0, usize::MAX, highlight),
                     }
-                    line
                 }
-                _ => line,
+                line
             })
             .collect();
         f.render_widget(Paragraph::new(visible).scroll((0, self.left as u16)), body);
@@ -781,22 +1177,31 @@ impl App {
         let history_h = inner.height as usize - 1;
         let stamp = "0000-00-00 00:00".len();
         let with_time = width > stamp + 3 + 4;
-        let shown: Vec<Line> = self
-            .console
-            .iter()
-            .rev()
-            .take(history_h)
-            .rev()
-            .map(|entry| {
-                let mut spans = Vec::new();
-                if with_time {
-                    spans.push(Span::styled(entry.when.clone(), dim));
-                    spans.push(Span::styled(" │ ", dim));
-                }
-                spans.push(Span::raw(entry.command.replace('\n', " ")));
-                Line::from(spans)
-            })
-            .collect();
+        let mut all: Vec<Line> = Vec::new();
+        for entry in &self.console {
+            let mut spans = Vec::new();
+            if with_time {
+                spans.push(Span::styled(entry.when.clone(), dim));
+                spans.push(Span::styled(" │ ", dim));
+            }
+            let one_line = entry
+                .command
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let style = if entry.is_command {
+                Style::default().fg(Color::Cyan)
+            } else {
+                Style::default()
+            };
+            spans.push(Span::styled(one_line, style));
+            all.push(Line::from(spans));
+            all.extend(entry.output.iter().cloned());
+        }
+        let max_up = all.len().saturating_sub(history_h);
+        self.console_scroll = self.console_scroll.min(max_up);
+        let end = all.len() - self.console_scroll;
+        let shown: Vec<Line> = all[end.saturating_sub(history_h)..end].to_vec();
         let count = shown.len();
         f.render_widget(
             Paragraph::new(shown),
@@ -903,15 +1308,17 @@ impl App {
         let dim = Style::default().fg(Color::DarkGray);
         let text = if let Some(notice) = &self.notice {
             notice.clone()
+        } else if self.view.is_some() {
+            "Cell · Esc close · Tab JSON pretty/raw · / find · n/N next/previous · ↑/↓ PgUp/PgDn scroll · c copy".to_string()
         } else if self.running {
             "Running... Ctrl-C to cancel".to_string()
         } else if self.focus == Focus::Results {
             let wrap = if self.wrapped { "w unwrap" } else { "w wrap" };
             format!(
-                "[2] Results · ↑/↓ row · Cmd+C/c copy row as JSON · C copy all · ←/→ scroll · [ ] result · {wrap} · Ctrl+←/→ page · [1] editor · [3] console"
+                "[2] Results · ↑/↓ row · ←/→ cell · Enter open cell · c copy row as JSON · C copy all · [ ] result · {wrap} · Ctrl+←/→ page · [1] editor · [3] console"
             )
         } else if self.focus == Focus::Console {
-            "[3] Console · Enter run command · ↑/↓ history · Tab complete · Ctrl-X clear · [1] editor · [2] results · Ctrl-C quit"
+            "[3] Console · Enter run command · ↑/↓ history · Tab complete · PgUp/PgDn scroll · Ctrl-X clear · [1] editor · [2] results · Ctrl-C quit"
                 .to_string()
         } else {
             "[1] Editor · Alt+Enter/F5 run · Ctrl+↑/↓ history · Ctrl-D delete line · Ctrl-X clear · Tab complete · F2 full screen · Ctrl-O $EDITOR · Alt+2 results · Alt+3 console · Ctrl-C quit".to_string()
@@ -1035,6 +1442,10 @@ impl App {
             }
             return false;
         }
+        if self.view.is_some() && !ctrl_c {
+            self.on_cell_key(key);
+            return false;
+        }
         if key.modifiers.contains(KeyModifiers::ALT)
             && let KeyCode::Char(c @ '1'..='3') = key.code
         {
@@ -1075,13 +1486,58 @@ impl App {
         std::mem::swap(&mut self.typing, &mut self.console_typing);
     }
 
+    /// Whether `typed`, the fragment ending at `cursor`, is already a whole
+    /// suggestion: the completer leaves those out, so ask it one character
+    /// earlier.
+    fn is_known_word(&self, text: &str, cursor: usize, typed: &str) -> bool {
+        let Some((cut, _)) = text[..cursor].char_indices().next_back() else {
+            return false;
+        };
+        let cache = self.session.schema();
+        let cache = cache.read().unwrap();
+        candidates(&cache, &text[..cut], cut)
+            .1
+            .iter()
+            .any(|c| c.value == typed)
+    }
+
     fn on_console_key(&mut self, screen: &mut Screen, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             // One line, run with Enter; the editor's own chords stay there.
-            KeyCode::Enter => return self.submit_console(screen),
-            // Tab takes the suggestion, so Enter always runs what is typed.
+            KeyCode::Enter if alt => return self.submit_console(screen),
+            // With suggestions open Enter writes the highlighted one; it runs
+            // the line when that is what is typed already.
+            KeyCode::Enter => {
+                if let Some(menu) = self.menu.take() {
+                    let cursor = self.console_input.cursor();
+                    let typed = &self.console_input.text()[menu.start.min(cursor)..cursor];
+                    let exact = menu
+                        .items
+                        .get(menu.selected)
+                        .is_some_and(|c| c.value == typed)
+                        || self.is_known_word(self.console_input.text(), cursor, typed);
+                    if !exact {
+                        self.swap_console();
+                        self.accept(menu);
+                        self.swap_console();
+                        return false;
+                    }
+                }
+                return self.submit_console(screen);
+            }
+            KeyCode::PageUp => {
+                self.console_scroll += self.console_area.height.saturating_sub(3).max(1) as usize;
+                return false;
+            }
+            KeyCode::PageDown => {
+                self.console_scroll = self
+                    .console_scroll
+                    .saturating_sub(self.console_area.height.saturating_sub(3).max(1) as usize);
+                return false;
+            }
+            // Tab takes the suggestion too.
             KeyCode::Tab if self.menu.is_some() => {
                 if let Some(menu) = self.menu.take() {
                     self.swap_console();
@@ -1131,6 +1587,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char(c @ '1'..='3') => self.focus_panel(c),
+            KeyCode::Enter if self.has_rows() && self.hover.is_some() => self.open_cell(),
             KeyCode::Char('q' | 'i') | KeyCode::Esc | KeyCode::Enter => self.focus = Focus::Editor,
             KeyCode::Up | KeyCode::Char('k') if !self.row_at.is_empty() && self.has_rows() => {
                 let at = self.hover.map_or(0, |h| h as isize - 1);
@@ -1144,6 +1601,10 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
             KeyCode::Char('c' | 'y') => self.copy_json(false),
             KeyCode::Char('C' | 'Y') => self.copy_json(true),
+            KeyCode::Left | KeyCode::Char('h') if self.has_rows() => self.move_cell(-1),
+            KeyCode::Right | KeyCode::Char('l') if self.has_rows() => self.move_cell(1),
+            KeyCode::Home if self.has_rows() => self.move_cell(isize::MIN / 2),
+            KeyCode::End if self.has_rows() => self.move_cell(isize::MAX / 2),
             KeyCode::Left | KeyCode::Char('h') => self.scroll_left(-(H_STEP as isize)),
             KeyCode::Right | KeyCode::Char('l') => self.scroll_left(H_STEP as isize),
             KeyCode::PageUp => self.scroll_by(-page),
@@ -1386,6 +1847,8 @@ impl App {
                 found.retain(|c| matches!(c.kind, Kind::File | Kind::Folder));
             }
         }
+        let typed = &self.input.text()[start.min(self.input.cursor())..self.input.cursor()];
+        found.sort_by_key(|c| c.value != typed);
         self.menu = (!found.is_empty()).then_some(Menu {
             items: found,
             selected: 0,
@@ -1448,17 +1911,24 @@ impl App {
     fn run_text(&mut self, screen: &mut Screen, text: String, command: bool) -> bool {
         if command {
             self.console_history.push(&text);
-            self.console.push(ConsoleEntry {
-                when: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-                command: text.clone(),
-            });
-            if self.console.len() > CONSOLE_KEPT {
-                self.console.remove(0);
-            }
         } else {
             self.history.push(&text);
         }
-        self.begin(text.clone());
+        self.console.push(ConsoleEntry {
+            when: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            command: text.clone(),
+            is_command: command,
+            output: Vec::new(),
+        });
+        self.console_scroll = 0;
+        if self.console.len() > CONSOLE_KEPT {
+            self.console.remove(0);
+        }
+        // A command shows in the console; only a statement starts a result.
+        self.to_console = command;
+        if !command {
+            self.begin(text.clone());
+        }
         self.modal = false;
 
         self.running = true;
@@ -1473,8 +1943,14 @@ impl App {
         }
         self.running = false;
         // Look at what came back.
-        self.focus = Focus::Results;
-        self.apply(screen, outputs)
+        self.focus = if command {
+            Focus::Console
+        } else {
+            Focus::Results
+        };
+        let quit = self.apply(screen, outputs);
+        self.to_console = false;
+        quit
     }
 
     /// Shows what a statement produced. Returns whether to quit.
@@ -1691,6 +2167,43 @@ fn highlight(text: &str, server: Server) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_find_ignores_case_and_wraps_lines() {
+        let mut v = CellView {
+            title: String::new(),
+            raw: "Alpha beta\nalpha".into(),
+            pretty: None,
+            show_pretty: false,
+            scroll: 0,
+            query: "ALPHA".into(),
+            typing: false,
+            matches: Vec::new(),
+            current: 0,
+            reveal: false,
+            height: 5,
+        };
+        v.find();
+        assert_eq!(v.matches, vec![(0, 0, 5), (1, 0, 5)]);
+        v.step(true);
+        assert_eq!(v.current, 1);
+        v.step(true);
+        assert_eq!(v.current, 0);
+        assert_eq!(
+            v.wrapped(4),
+            vec![(0, 0, 4), (0, 4, 8), (0, 8, 10), (1, 0, 4), (1, 4, 5)]
+        );
+    }
+
+    #[test]
+    fn columns_are_read_off_the_rule() {
+        let rule = Line::from("═══╪═════╪══");
+        assert_eq!(column_ranges(&rule), vec![(0, 3), (4, 9), (10, 12)]);
+        let mut line = Line::from("ab│cd");
+        patch_range(&mut line, 3, 5, Style::default().fg(Color::Red));
+        assert_eq!(line.spans.len(), 2);
+        assert_eq!(line.spans[1].content, "cd");
+    }
 
     #[test]
     fn whitespace_is_visible() {
