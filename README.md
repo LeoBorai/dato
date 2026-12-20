@@ -24,7 +24,7 @@ cargo install dato
 dato app.db                                 # SQLite shell; creates app.db if missing
 dato sqlite app.db                          # same, with the explicit subcommand
 dato :memory:                               # in-memory SQLite database
-dato file orders.csv users.json            # query static files with SQL (JSON, BSON, CSV)
+dato file orders.csv users.json            # query static files with SQL (JSON, BSON, CSV, Parquet)
 dato mysql -h db.local -u app -p db shop    # MySQL shell; asks for the password
 dato psql -h db.local -U app -W db shop     # PostgreSQL shell; asks for the password
 dato                                        # shell without a connection; use \connect
@@ -58,7 +58,7 @@ and `DROP` and `TRUNCATE` are not covered. Use database permissions to forbid wr
 | Server | Arguments |
 |---|---|
 | `sqlite` | `[FILE]`: database file, or `:memory:` (default) |
-| `file` | `PATH...`: JSON, BSON or CSV files, or directories of them; each file is a table named after it. Read-only; `CREATE TABLE ... AS` keeps results in memory |
+| `file` | `PATH...`: JSON, BSON, CSV or Parquet files, or directories of them; each file is a table named after it. Read-only; `CREATE TABLE ... AS` keeps results in memory |
 | `mysql` | `-h/--host` (default `localhost`), `-P/--port` (default `3306`), `-u/--user` `-p/--password` (prompt, no echo), `-S/--socket`; the database is an optional trailing `DB` argument |
 | `psql` | `-h/--host` (default `localhost`, or a socket directory), `-p/--port` (default `5432`), `-U/--username` `-W/--password` (prompt, no echo), `--sslmode`, `--sslrootcert`; the database is `-d/--dbname` (default: the user name) |
 
@@ -117,7 +117,7 @@ A successful connect replaces the current connection; a failed one keeps it.
 | `.databases`, `\l` | List databases (SQLite: attached; MySQL: schemas; PostgreSQL: databases) |
 | `\d [table]`, `describe` | Describe a table's columns |
 | `\structure` | Show every table and view with columns, nullability, checks, defaults and foreign keys |
-| `\load @file` | File connections only (hidden elsewhere); `@` completes to absolute paths. Add a CSV, JSON or BSON file (or a directory of them) as a table. Kept in the saved connection, so the next connect loads it again and lists the files in the console |
+| `\load @file` | File connections only (hidden elsewhere); `@` completes to absolute paths. Add a CSV, JSON, BSON or Parquet file (or a directory of them) as a table. Kept in the saved connection, so the next connect loads it again and lists the files in the console |
 | `\import @file [table]` | Import a CSV, JSON, Parquet or SQL dump file |
 | `\export @file [table]` | Export to a CSV, JSON, Parquet or SQL dump file |
 | `\T [format]` | Show or set the output format |

@@ -1,4 +1,4 @@
-//! File client: SQL over static JSON, BSON and CSV files.
+//! File client: SQL over static JSON, BSON, CSV and Parquet files.
 //!
 //! Opening files is like opening a database: every file becomes a table named
 //! after its file name, and queries run in the engine under [`crate::file`].
@@ -24,7 +24,7 @@ use super::{
 };
 
 /// File extensions the engine can open.
-pub const EXTENSIONS: &[&str] = &["csv", "json", "jsonc", "bson"];
+pub const EXTENSIONS: &[&str] = &["csv", "json", "jsonc", "bson", "parquet"];
 
 /// What to open: files, or directories holding them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

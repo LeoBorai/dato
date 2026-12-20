@@ -365,6 +365,7 @@ mod tests {
                 format!("@{base}a.csv"),
                 format!("@{base}b.json"),
                 format!("@{base}c.bson"),
+                format!("@{base}d.parquet"),
             ]
         );
         // `..` is resolved.

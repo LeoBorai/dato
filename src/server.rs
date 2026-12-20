@@ -12,7 +12,7 @@ pub enum Server {
     Sqlite,
     MySql,
     PostgreSql,
-    /// Static files (JSON, BSON, CSV) queried by the built-in file engine.
+    /// Static files (JSON, BSON, CSV, Parquet) queried by the built-in file engine.
     File,
 }
 

@@ -1,4 +1,4 @@
-//! Static file query engine: SQL over JSON, BSON and CSV files.
+//! Static file query engine: SQL over JSON, BSON, CSV and Parquet files.
 //!
 //! The engine is self-contained and does no terminal I/O:
 //!

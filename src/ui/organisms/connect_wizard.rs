@@ -394,7 +394,7 @@ fn describe(key: &str) -> Option<&'static str> {
     Some(match key {
         "file" => "The SQLite database file to open. Leave it empty for an in-memory database.",
         "path" => {
-            "A CSV, JSON or BSON file, or a directory of them. Every file becomes a table \
+            "A CSV, JSON, BSON or Parquet file, or a directory of them. Every file becomes a table \
              named after it. Type @ to browse files."
         }
         "host" => "The name or address of the server.",

@@ -6,7 +6,7 @@
 
 pub(crate) mod data;
 mod dump;
-mod parquet;
+pub(crate) mod parquet;
 
 use std::path::Path;
 use std::sync::Arc;

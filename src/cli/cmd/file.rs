@@ -10,10 +10,10 @@ use super::ServerCmd;
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
 #[command(
     name = "file",
-    about = "Query static JSON, BSON and CSV files with SQL"
+    about = "Query static JSON, BSON, CSV and Parquet files with SQL"
 )]
 pub struct File {
-    /// Files to open, or directories whose JSON, BSON and CSV files are all
+    /// Files to open, or directories whose JSON, BSON, CSV and Parquet files are all
     /// opened. Each file is a table named after its file name.
     #[arg(value_name = "PATH", required = true)]
     pub paths: Vec<String>,

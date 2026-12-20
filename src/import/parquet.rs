@@ -244,7 +244,7 @@ fn decode(file: File) -> Result<Data, String> {
     Data::new(columns, types, rows)
 }
 
-pub(super) fn read(path: &Path) -> Result<Data, ImportError> {
+pub(crate) fn read(path: &Path) -> Result<Data, ImportError> {
     let file = File::open(path).map_err(|source| ImportError::Read {
         path: path.display().to_string(),
         source,

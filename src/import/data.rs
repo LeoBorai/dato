@@ -106,6 +106,13 @@ impl Data {
     }
 }
 
+impl Data {
+    /// Column names, column types and rows.
+    pub(crate) fn into_parts(self) -> (Vec<String>, Vec<ColumnType>, Vec<Vec<Cell>>) {
+        (self.columns, self.types, self.rows)
+    }
+}
+
 /// Splits CSV (RFC 4180) into records. An empty unquoted field is `None`, so it
 /// can be told apart from `""`. Blank lines are skipped.
 fn csv_records(text: &str) -> Result<Vec<Vec<Option<String>>>, String> {
