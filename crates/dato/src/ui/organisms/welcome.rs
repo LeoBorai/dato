@@ -6,7 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::server::Server;
 use crate::store::Tag;
-use crate::ui::{Line, Step, Widget, is_cancel, server_color, server_title, tag_color};
+use crate::ui::{Line, Step, Widget, is_cancel, server_color, server_title, tag_color, text_on};
 
 const LOGO: &str = "\
 ██████╗  █████╗ ████████╗ ██████╗
@@ -49,8 +49,6 @@ pub struct WelcomeItem {
     pub endpoint: Option<(String, String)>,
     pub server: Server,
     pub tag: Option<Tag>,
-    /// The data format of a file connection, shown instead of its name.
-    pub format: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,12 +61,21 @@ pub enum WelcomeChoice {
     Saved(usize),
     /// Edit the saved connection at this index.
     Edit(usize),
+    /// Remove the saved connection at this index (already confirmed).
+    Delete(usize),
 }
+
+/// Saved connections shown at once; the list scrolls past that.
+const VISIBLE: usize = 6;
 
 pub struct Welcome {
     items: Vec<WelcomeItem>,
     /// 0 is "Connect to database/Open a file"; `n` is saved connection `n - 1`.
     selected: usize,
+    /// The first saved connection shown.
+    top: usize,
+    /// The saved connection (index into `items`) being asked about removing.
+    removing: Option<usize>,
     /// Terminal `(columns, rows)`; when set, the screen is centered in it.
     size: Option<(usize, usize)>,
 }
@@ -87,6 +94,8 @@ impl Welcome {
         Self {
             items,
             selected: 0,
+            top: 0,
+            removing: None,
             size: None,
         }
     }
@@ -95,6 +104,21 @@ impl Welcome {
     pub fn centered(mut self, columns: usize, rows: usize) -> Self {
         self.size = Some((columns, rows));
         self
+    }
+
+    /// Scrolls the list just enough to show the selected connection.
+    fn reveal(&mut self) {
+        match self.selected {
+            0 => self.top = 0,
+            n => {
+                let i = n - 1;
+                if i < self.top {
+                    self.top = i;
+                } else if i >= self.top + VISIBLE {
+                    self.top = i + 1 - VISIBLE;
+                }
+            }
+        }
     }
 
     fn rows(&self) -> usize {
@@ -116,6 +140,13 @@ impl Widget for Welcome {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Step::Done(WelcomeChoice::Quit);
         }
+        // "Are you sure?": `y` removes; any other key keeps the connection.
+        if let Some(i) = self.removing.take() {
+            return match key.code {
+                KeyCode::Char('y' | 'Y') => Step::Done(WelcomeChoice::Delete(i)),
+                _ => Step::Continue,
+            };
+        }
         if is_cancel(&key) {
             return Step::Cancel;
         }
@@ -123,14 +154,18 @@ impl Widget for Welcome {
         match key.code {
             KeyCode::Up | KeyCode::BackTab => self.selected = (self.selected + n - 1) % n,
             KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1) % n,
+            KeyCode::PageUp => self.selected = self.selected.saturating_sub(VISIBLE),
+            KeyCode::PageDown => self.selected = (self.selected + VISIBLE).min(n - 1),
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = n - 1,
             KeyCode::Enter => return Step::Done(self.choice()),
+            KeyCode::Char('d') if self.selected > 0 => self.removing = Some(self.selected - 1),
             KeyCode::Char('e') if self.selected > 0 => {
                 return Step::Done(WelcomeChoice::Edit(self.selected - 1));
             }
             _ => {}
         }
+        self.reveal();
         Step::Continue
     }
 
@@ -183,30 +218,33 @@ impl Welcome {
             .items
             .iter()
             .enumerate()
+            .skip(self.top)
+            .take(VISIBLE)
             .flat_map(|(i, item)| {
                 let i = i + 1;
-                // The database, its environment and its kind, then where and as whom.
+                // The connection name and its environment; the second line has the kind.
                 let dim = Style::new().fg(Color::DarkGray);
                 let mut first = Line::styled(text(i), marker(i));
                 first.push(Style::new().fg(server_color(item.server)), "●");
-                first.push(text(i), format!(" {}", item.database));
-                if let Some(format) = item.format.as_ref().filter(|f| !f.is_empty()) {
-                    first.push(dim, format!(" ({format})"));
-                } else if item.format.is_none() && item.name != item.database {
-                    first.push(dim, format!(" ({})", item.name));
-                }
+                first.push(text(i), format!(" {}", item.name));
                 if let Some(tag) = item.tag {
-                    let style = Style::new().fg(tag_color(tag));
-                    first.push(style, format!(" [{}]", tag.name()));
+                    // A badge: the tag's color behind, black or white on it.
+                    let bg = tag_color(tag);
+                    let badge = Style::new().on(bg).fg(text_on(bg));
+                    first.push(Style::new(), " ");
+                    first.push(badge, format!(" {} ", tag.name()));
                 }
-                // In the server's color, not bold, even on the selected row.
+                // The kind leads the second line, in the server's color and
+                // not bold even on the selected row; then where and as whom.
                 let kind = Style::new().fg(server_color(item.server));
-                first.push(kind, format!(" {}", server_title(item.server)));
-                let second = match &item.endpoint {
-                    Some((at, user)) => format!("    {at} · {user}"),
-                    None => "    local file".to_string(),
+                let place = match &item.endpoint {
+                    Some((at, user)) => format!("{at} · {user}"),
+                    None => "local file".to_string(),
                 };
-                vec![first, Line::styled(dim, second)]
+                let mut second = Line::styled(dim, "    ");
+                second.push(kind, server_title(item.server));
+                second.push(dim, format!(" ◆ {place}"));
+                vec![first, second]
             })
             .collect();
         width = saved
@@ -214,8 +252,24 @@ impl Welcome {
             .map(|l| l.text().width())
             .fold(width, usize::max);
         if !saved.is_empty() {
+            let more = |n: usize, arrow: &str| {
+                let text = if n > 0 {
+                    format!("  {arrow} {n} more")
+                } else {
+                    String::new()
+                };
+                Line::styled(border, text)
+            };
+            let scrolls = self.items.len() > VISIBLE;
             rows.push(Line::styled(border, "─".repeat(width)));
+            if scrolls {
+                rows.push(more(self.top, "↑"));
+            }
             rows.extend(saved);
+            if scrolls {
+                let below = self.items.len().saturating_sub(self.top + VISIBLE);
+                rows.push(more(below, "↓"));
+            }
         }
 
         out.push(Line::styled(border, format!("┌─{}─┐", "─".repeat(width))));
@@ -228,10 +282,19 @@ impl Welcome {
             out.push(line);
         }
         out.push(Line::styled(border, format!("└─{}─┘", "─".repeat(width))));
-        let hint = vec![Line::styled(
-            border,
-            "Up/Down to choose, Enter to select, e to edit, Esc for an empty shell, Ctrl+C to quit",
-        )];
+        let hint = match self.removing.and_then(|i| self.items.get(i)) {
+            Some(item) => vec![Line::styled(
+                Style::new().bold().fg(Color::Red),
+                format!(
+                    "Remove \"{}\"? Press y to remove it, any other key to keep it",
+                    item.name
+                ),
+            )],
+            None => vec![Line::styled(
+                border,
+                "Up/Down to choose, Enter to select, e to edit, d to remove, Esc for an empty shell, Ctrl+C to quit",
+            )],
+        };
         (logo, out, hint)
     }
 }
@@ -248,19 +311,75 @@ mod tests {
             endpoint: Some(("localhost:5432".into(), "username".into())),
             server,
             tag: None,
-            format: None,
         }
     }
 
+    fn many(n: usize) -> Welcome {
+        Welcome::new(
+            (0..n)
+                .map(|i| WelcomeItem {
+                    database: format!("db{i}"),
+                    ..item(&format!("db{i}"), Server::Sqlite)
+                })
+                .collect(),
+        )
+    }
+
     #[test]
-    fn database_then_environment_then_type_and_the_type_is_not_bold() {
+    fn shows_six_connections_and_scrolls_to_the_selected_one() {
+        let mut w = many(10);
+        let s = screen(&w);
+        assert!(
+            s.contains("db0") && s.contains("db5") && !s.contains("db6"),
+            "{s}"
+        );
+        assert!(s.contains("↓ 4 more") && !s.contains("↑"), "{s}");
+        // Down through the sixth stays; the seventh scrolls by one.
+        feed(&mut w, std::iter::repeat_n(key(KeyCode::Down), 6));
+        assert!(screen(&w).contains("db5") && !screen(&w).contains("↑"));
+        feed(&mut w, [key(KeyCode::Down)]);
+        let s = screen(&w);
+        assert!(
+            s.contains("↑ 1 more") && s.contains("db6") && !s.contains("db0"),
+            "{s}"
+        );
+        assert!(s.contains("> ● db6"), "{s}");
+        // Wrapping around to the end shows the last six.
+        let mut w = many(10);
+        feed(&mut w, [key(KeyCode::Up)]);
+        let s = screen(&w);
+        assert!(
+            s.contains("> ● db9") && s.contains("db4") && !s.contains("db3"),
+            "{s}"
+        );
+        assert!(s.contains("↑ 4 more") && !s.contains("↓"), "{s}");
+        // And back to the top.
+        feed(&mut w, [key(KeyCode::Down)]);
+        assert!(screen(&w).contains("> + Connect") && screen(&w).contains("db0"));
+        assert_eq!(
+            feed(
+                &mut many(10),
+                [key(KeyCode::PageDown), key(KeyCode::PageDown), enter()]
+            ),
+            Step::Done(WelcomeChoice::Saved(9))
+        );
+    }
+
+    #[test]
+    fn six_or_fewer_connections_do_not_scroll() {
+        let s = screen(&many(6));
+        assert!(s.contains("db5") && !s.contains("more"), "{s}");
+    }
+
+    #[test]
+    fn the_kind_leads_the_second_line_in_its_color_and_not_bold() {
         let w = Welcome::new(vec![WelcomeItem {
             tag: Some(Tag::Production),
             ..item("a", Server::Sqlite)
         }]);
         let s = screen(&w);
-        assert!(s.contains("● shop (a) [production] SQLite"), "{s}");
-        let (_, _, _) = w.sections();
+        assert!(s.contains("● a  production "), "{s}");
+        assert!(s.contains("    SQLite ◆ localhost:5432"), "{s}");
         let rows = w.render();
         let line = rows.iter().find(|l| l.text().contains("SQLite")).unwrap();
         let (style, _) = line.0.iter().find(|(_, t)| t.contains("SQLite")).unwrap();
@@ -269,16 +388,12 @@ mod tests {
     }
 
     #[test]
-    fn files_show_their_format_instead_of_the_name() {
-        let w = Welcome::new(vec![WelcomeItem {
-            database: "orders.csv".into(),
-            endpoint: None,
-            format: Some("CSV, JSON".into()),
-            ..item("mine", Server::File)
-        }]);
-        let s = screen(&w);
-        assert!(s.contains("orders.csv (CSV, JSON)"), "{s}");
-        assert!(!s.contains("(mine)"), "{s}");
+    fn no_parentheses_after_the_name() {
+        let s = screen(&Welcome::new(vec![item("a", Server::Sqlite)]));
+        assert!(
+            s.contains("● a ") && !s.contains("(shop)") && !s.contains('('),
+            "{s}"
+        );
     }
 
     fn screen(w: &Welcome) -> String {
@@ -295,8 +410,11 @@ mod tests {
         let s = screen(&w);
         assert!(s.starts_with("██████╗  █████╗"), "{s}");
         assert!(s.contains("> + Connect to database/Open a file"), "{s}");
-        assert!(s.contains("  ● shop (shopify-database) PostgreSQL"), "{s}");
-        assert!(s.contains("    localhost:5432 · username"), "{s}");
+        assert!(s.contains("  ● shopify-database"), "{s}");
+        assert!(
+            s.contains("    PostgreSQL ◆ localhost:5432 · username"),
+            "{s}"
+        );
         // The box is rectangular.
         let widths: Vec<_> = w.render()[7..13].iter().map(|l| l.text().width()).collect();
         assert!(widths.windows(2).all(|p| p[0] == p[1]), "{widths:?}\n{s}");
@@ -335,14 +453,15 @@ mod tests {
                 tag: Some(tag),
                 ..item("a", Server::Sqlite)
             }]);
-            let label = format!(" [{}]", tag.name());
+            let label = format!(" {} ", tag.name());
             let found = w
                 .render()
                 .iter()
                 .flat_map(|l| l.0.iter())
                 .find(|(_, t)| *t == label)
-                .map(|(s, _)| s.foreground);
-            assert_eq!(found, Some(Some(color)), "{label}");
+                .map(|(s, _)| (s.background, s.foreground));
+            // The tag's color behind; text black or white by contrast.
+            assert_eq!(found, Some((Some(color), Some(text_on(color)))), "{label}");
         }
     }
 
@@ -431,6 +550,29 @@ mod tests {
             feed(&mut Welcome::new(items), [key(KeyCode::Down), e]),
             Step::Done(WelcomeChoice::Edit(0))
         );
+    }
+
+    #[test]
+    fn d_asks_before_removing_a_saved_connection() {
+        let items = vec![item("a", Server::Sqlite), item("b", Server::MySql)];
+        let d = key(KeyCode::Char('d'));
+        let y = key(KeyCode::Char('y'));
+        // Not on "Connect to database".
+        let mut w = Welcome::new(items.clone());
+        feed(&mut w, [d]);
+        assert!(!screen(&w).contains("Remove"));
+        // The question names the connection; `y` confirms.
+        let mut w = Welcome::new(items.clone());
+        feed(&mut w, [key(KeyCode::Down), key(KeyCode::Down), d]);
+        assert!(screen(&w).contains("Remove \"b\"?"), "{}", screen(&w));
+        assert_eq!(feed(&mut w, [y]), Step::Done(WelcomeChoice::Delete(1)));
+        // Anything else keeps it, Esc included, and the screen stays.
+        for other in [key(KeyCode::Char('n')), key(KeyCode::Esc), enter()] {
+            let mut w = Welcome::new(items.clone());
+            feed(&mut w, [key(KeyCode::Down), d]);
+            assert_eq!(feed(&mut w, [other]), Step::Continue);
+            assert!(!screen(&w).contains("Remove"));
+        }
     }
 
     #[test]

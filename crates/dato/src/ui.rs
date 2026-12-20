@@ -50,6 +50,57 @@ pub fn tag_color(tag: Tag) -> Color {
     }
 }
 
+/// Approximate sRGB of a terminal color, for contrast. Terminal palettes vary,
+/// so this is the common xterm one.
+fn rgb(color: Color) -> (u8, u8, u8) {
+    match color {
+        Color::Black => (0, 0, 0),
+        Color::Red => (205, 0, 0),
+        Color::Green => (0, 205, 0),
+        Color::Yellow => (205, 205, 0),
+        Color::Blue => (0, 0, 238),
+        Color::Purple | Color::Magenta => (205, 0, 205),
+        Color::Cyan => (0, 205, 205),
+        Color::White => (229, 229, 229),
+        Color::DarkGray => (85, 85, 85),
+        Color::LightRed => (255, 0, 0),
+        Color::LightGreen => (0, 255, 0),
+        Color::LightYellow => (255, 255, 0),
+        Color::LightBlue => (92, 92, 255),
+        Color::LightPurple | Color::LightMagenta => (255, 0, 255),
+        Color::LightCyan => (0, 255, 255),
+        Color::LightGray => (229, 229, 229),
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => (128, 128, 128),
+    }
+}
+
+/// WCAG relative luminance, 0 (black) to 1 (white).
+fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    let lin = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+/// Black or white, whichever reads better on a background of `bg`.
+pub fn text_on(bg: Color) -> Color {
+    let l = luminance(rgb(bg));
+    // Contrast ratios against white and black.
+    let white = 1.05 / (l + 0.05);
+    let black = (l + 0.05) / 0.05;
+    if black > white {
+        Color::Black
+    } else {
+        Color::White
+    }
+}
+
 /// How a server is named to the user.
 pub fn server_title(server: Server) -> &'static str {
     match server {
@@ -170,5 +221,21 @@ pub(crate) mod test_keys {
             }
         }
         super::Step::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_text_is_black_or_white_by_contrast() {
+        assert_eq!(text_on(tag_color(Tag::Local)), Color::White);
+        assert_eq!(text_on(tag_color(Tag::Testing)), Color::Black);
+        assert_eq!(text_on(tag_color(Tag::Development)), Color::White);
+        assert_eq!(text_on(tag_color(Tag::Staging)), Color::Black);
+        assert_eq!(text_on(tag_color(Tag::Production)), Color::White);
+        assert_eq!(text_on(Color::Yellow), Color::Black);
+        assert_eq!(text_on(Color::Rgb(10, 10, 10)), Color::White);
     }
 }

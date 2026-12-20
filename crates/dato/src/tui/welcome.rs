@@ -96,7 +96,6 @@ pub fn run(session: &mut Session) -> bool {
                 endpoint: c.endpoint(),
                 server: c.server(),
                 tag: c.tag,
-                format: c.format(),
             })
             .collect();
         let choice = match term::run(&mut welcome_screen(items)) {
@@ -119,6 +118,15 @@ pub fn run(session: &mut Session) -> bool {
             WelcomeChoice::Saved(i) => {
                 let c = &store.items()[i];
                 (c.name.clone(), c.opts.clone(), c.safeguard, None)
+            }
+            WelcomeChoice::Delete(i) => {
+                let name = store.items()[i].name.clone();
+                if store.remove(&name)
+                    && let Err(e) = store.save()
+                {
+                    let _ = writeln!(err, "warning: cannot save the connections: {e}");
+                }
+                continue;
             }
             WelcomeChoice::Edit(i) => {
                 let _ = execute!(out, Clear(ClearType::All), cursor::MoveTo(0, 0));

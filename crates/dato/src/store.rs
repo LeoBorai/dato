@@ -109,15 +109,6 @@ impl SavedConnection {
         }
     }
 
-    /// The format of the data a file connection reads (`CSV`, `CSV, JSON`);
-    /// `None` for a database server.
-    pub fn format(&self) -> Option<String> {
-        match &self.opts {
-            ConnectOptions::File(o) => Some(dato_file::formats(&o.paths).join(", ")),
-            _ => None,
-        }
-    }
-
     /// Where it connects and as whom: `host:port` and the user. The host is cut
     /// to 128 characters. `None` for SQLite, which opens a file.
     pub fn endpoint(&self) -> Option<(String, String)> {
@@ -481,6 +472,13 @@ impl Store {
         }
     }
 
+    /// Removes the connection called `name`. Returns whether there was one.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|c| c.name != name);
+        self.items.len() != before
+    }
+
     /// Sets the safeguard of the connection called `name`.
     pub fn set_safeguard(&mut self, name: &str, safeguard: Option<Safeguard>) {
         if let Some(c) = self.items.iter_mut().find(|c| c.name == name) {
@@ -696,6 +694,17 @@ mod tests {
         assert!(matches!(&c.opts, ConnectOptions::Psql(o)
             if o.password.is_none() && o.password_required));
         assert_eq!(s.items().len(), 2);
+    }
+
+    #[test]
+    fn remove_drops_only_that_connection() {
+        let mut s = Store::empty(None);
+        s.remember("a", &pg("a", None), None, false, 1);
+        s.remember("b", &pg("b", None), None, false, 2);
+        assert!(s.remove("a"));
+        assert!(!s.remove("a"));
+        let names: Vec<_> = s.items().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["b"]);
     }
 
     #[test]

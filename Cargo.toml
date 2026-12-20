@@ -9,8 +9,9 @@ repository = "https://github.com/LeoBorai/dato"
 authors = ["Leo Borai <estebanborai@gmail.com>"]
 
 [workspace.dependencies]
-dato-file = { path = "crates/dato-file", version = "0.0.1" }
 parquet = { version = "60.2.0", default-features = false, features = ["snap", "flate2-rust_backened", "zstd", "lz4", "brotli", "json"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 tempfile = "3"
 thiserror = "2"
+
+dato-file = { path = "crates/dato-file", version = "0.0.1" }
