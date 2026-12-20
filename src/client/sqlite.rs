@@ -4,16 +4,21 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, ErrorCode, InterruptHandle, types::ValueRef};
 
-use super::{
-    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, ExportPlan, ExportTable,
-    ForeignKey, Interrupt, ResultSet, StatementResult, Value,
-};
 use crate::sql::split_statements;
+
+use super::{
+    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, Export, ExportPlan,
+    ExportTable, ForeignKey, Interrupt, ResultSet, StatementResult, Value,
+};
 
 pub struct SqliteClient {
     conn: Connection,
     name: String,
+    /// `query_only` was off before [`Client::begin_read_only`] turned it on.
+    restore_writes: bool,
 }
+
+const OPEN_TRANSACTION: &str = "a transaction is open: commit or roll it back first";
 
 struct SqliteInterrupt(InterruptHandle);
 
@@ -65,7 +70,11 @@ impl SqliteClient {
             Some(p) => (Connection::open(p), p.to_string()),
         };
         let conn = conn.map_err(|e| ClientError::Open(format!("cannot open {name}: {e}")))?;
-        Ok(Self { conn, name })
+        Ok(Self {
+            conn,
+            name,
+            restore_writes: false,
+        })
     }
 
     pub fn open_memory() -> Self {
@@ -307,6 +316,47 @@ impl Client for SqliteClient {
         })
     }
 
+    fn exporter(&mut self) -> &mut dyn Export {
+        self
+    }
+
+    fn interrupt_handle(&self) -> Arc<dyn Interrupt> {
+        Arc::new(SqliteInterrupt(self.conn.get_interrupt_handle()))
+    }
+
+    fn prompt_label(&self) -> String {
+        self.name.clone()
+    }
+}
+
+impl Export for SqliteClient {
+    fn begin_read_only(&mut self) -> Result<(), ClientError> {
+        if !self.conn.is_autocommit() {
+            return Err(ClientError::Unsupported(OPEN_TRANSACTION.into()));
+        }
+        let query_only = self
+            .conn
+            .query_row("PRAGMA query_only", [], |r| r.get::<_, bool>(0))
+            .map_err(|e| convert(e, Vec::new()))?;
+        self.conn
+            .execute_batch("BEGIN")
+            .map_err(|e| convert(e, Vec::new()))?;
+        // `BEGIN` takes its snapshot at the first read; `query_only` refuses writes.
+        if let Err(e) = self.conn.execute_batch("PRAGMA query_only=ON") {
+            let _ = self.conn.execute_batch("ROLLBACK");
+            return Err(convert(e, Vec::new()));
+        }
+        self.restore_writes = !query_only;
+        Ok(())
+    }
+
+    fn end_read_only(&mut self) {
+        let _ = self.conn.execute_batch("ROLLBACK");
+        if std::mem::take(&mut self.restore_writes) {
+            let _ = self.conn.execute_batch("PRAGMA query_only=OFF");
+        }
+    }
+
     fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError> {
         let mut plan = ExportPlan::default();
         // Creation order, so a view comes after what it reads.
@@ -350,18 +400,17 @@ impl Client for SqliteClient {
         {
             return Err(ClientError::Unsupported(format!("no such table: {t}")));
         }
-        // Rows go in table by table, whatever references what.
-        plan.before.push("PRAGMA foreign_keys=OFF".into());
-        plan.after.push("PRAGMA foreign_keys=ON".into());
+        // Rows go in table by table, whatever references what. Foreign keys are
+        // checked at `COMMIT`, and the session's own setting is left alone.
+        plan.before.push("BEGIN".into());
+        plan.before.push("PRAGMA defer_foreign_keys=ON".into());
+        plan.after.push("COMMIT".into());
         Ok(plan)
     }
 
-    fn interrupt_handle(&self) -> Arc<dyn Interrupt> {
-        Arc::new(SqliteInterrupt(self.conn.get_interrupt_handle()))
-    }
-
-    fn prompt_label(&self) -> String {
-        self.name.clone()
+    fn non_finite(&self, value: f64) -> Value {
+        // An overflowing literal reads back as infinity.
+        Value::Numeric(if value > 0.0 { "9e999" } else { "-9e999" }.into())
     }
 }
 
@@ -474,6 +523,31 @@ mod tests {
 
     fn client() -> SqliteClient {
         SqliteClient::open_memory()
+    }
+
+    #[test]
+    fn read_only_transaction_refuses_writes_and_restores_the_session() {
+        let mut c = client();
+        c.execute("create table t(a);").unwrap();
+        c.exporter().begin_read_only().unwrap();
+        for sql in [
+            "insert into t values (1)",
+            "create table u(a)",
+            "drop table t",
+        ] {
+            let e = c.execute(sql).unwrap_err().to_string();
+            assert!(e.contains("readonly"), "{sql}: {e}");
+        }
+        // Nested, it would end the user's own transaction.
+        assert!(c.exporter().begin_read_only().is_err());
+        c.exporter().end_read_only();
+        c.execute("insert into t values (1)").unwrap();
+
+        // Left as it was when the session had `query_only` on already.
+        c.execute("pragma query_only = on;").unwrap();
+        c.exporter().begin_read_only().unwrap();
+        c.exporter().end_read_only();
+        assert!(c.execute("insert into t values (2)").is_err());
     }
 
     #[test]

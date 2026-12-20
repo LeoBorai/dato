@@ -116,6 +116,7 @@ A successful connect replaces the current connection; a failed one keeps it.
 | `\d [table]`, `describe` | Describe a table's columns |
 | `\structure` | Show every table and view with columns, nullability, checks, defaults and foreign keys |
 | `\import @file [table]` | Import a CSV, JSON, Parquet or SQL dump file |
+| `\export @file [table]` | Export to a CSV, JSON, Parquet or SQL dump file |
 | `\T [format]` | Show or set the output format |
 | `\settings [row_limit [value]]` | Show or change a setting |
 | `\connect [server [args]]` | Connect to a database; without arguments, choose interactively |
@@ -149,6 +150,32 @@ Type `\import @` and pick a file from the suggestions; the extension selects the
 The interactive shell shows a progress bar (rows, or statements for a dump).
 Text files must be UTF-8. Every file is read into memory. Do not import while a transaction is open:
 MySQL and PostgreSQL would commit it.
+
+### Exporting files
+
+`\export` writes files that `\import` reads; the extension selects the format.
+
+```
+\export @backup.sql                # dump every table and view
+\export @users.sql users           # dump one table
+\export @users.csv                 # table users, named by the file
+\export @all.json sales            # table sales
+\export @backup/*.parquet          # one file per table, into backup/
+```
+
+- Existing files are never overwritten. New files are readable by you only.
+- **SQL dump**: tables, rows, indexes and views (SQLite also triggers). It loads into an
+  empty database of the same server type. MySQL triggers and routines, SQLite virtual
+  tables and PostgreSQL custom types are not exported; the result message names them.
+  PostgreSQL covers the tables on the search path, not extensions or other objects.
+  It is not a replacement for `pg_dump` or `mysqldump`.
+- **CSV** and **JSON** cannot hold binary data. CSV cannot hold a `NULL` in a one-column
+  table, and JSON cannot hold an empty table.
+- CSV, JSON and Parquet keep rows, not the schema. To keep column types, import into a
+  table that already exists, or use an SQL dump.
+- Export reads through one read-only transaction: it cannot write to the database, and
+  every table comes from the same snapshot. It refuses to start while a transaction is
+  open. Each table is read into memory.
 
 ## Output formats
 

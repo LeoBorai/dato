@@ -4,10 +4,6 @@
 //! the server's own text (what `psql` prints). A `prepare` before each statement
 //! tells the column types, so numbers still align and keep exact digits.
 
-mod options;
-mod tls;
-mod value;
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,14 +14,18 @@ use postgres::{CancelToken, Config, NoTls, SimpleQueryMessage};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::{
-    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, ExportPlan, ExportTable,
-    ForeignKey, Interrupt, Relation, RelationKind, ResultSet, StatementResult, Value,
+    Check, Client, ClientError, ColumnInfo, ColumnMeta, Constraints, Export, ExportPlan,
+    ExportTable, ForeignKey, Interrupt, Relation, RelationKind, ResultSet, StatementResult, Value,
 };
 use crate::dialect;
 use crate::server::Server;
 use crate::sql::split_statements_with;
 
 pub use options::{PsqlOptions, SslMode};
+
+mod options;
+mod tls;
+mod value;
 
 /// Where relations come from: schemas that hold server metadata are never listed.
 const USER_SCHEMAS: &str = "n.nspname NOT IN ('pg_catalog', 'information_schema') \
@@ -651,54 +651,6 @@ impl Client for PsqlClient {
         Ok(out)
     }
 
-    fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError> {
-        let mut plan = ExportPlan::default();
-        let mut keys = Vec::new();
-        // Partitions are read through their parent.
-        let tables = self.text_rows(
-            "SELECT c.oid::text, n.nspname::text, c.relname::text FROM pg_class c \
-             JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition \
-               AND n.nspname = ANY (current_schemas(false)) AND pg_table_is_visible(c.oid) \
-               AND ($1::text IS NULL OR c.relname = $1) \
-             ORDER BY c.relname",
-            &[&table],
-        )?;
-        if let Some(t) = table
-            && tables.is_empty()
-        {
-            return Err(ClientError::Unsupported(format!("no such table: {t}")));
-        }
-        for r in tables {
-            let get = |i: usize| r[i].clone().unwrap_or_default();
-            self.export_table(&mut plan, &mut keys, [&get(0), &get(1), &get(2)])?;
-        }
-        plan.after.append(&mut keys);
-        if table.is_none() {
-            // By age, so a view comes after what it reads.
-            let views = self.names(
-                "SELECT c.relname::text FROM pg_class c \
-                 JOIN pg_namespace n ON n.oid = c.relnamespace \
-                 WHERE c.relkind IN ('v', 'm') AND n.nspname = ANY (current_schemas(false)) \
-                   AND pg_table_is_visible(c.oid) ORDER BY c.oid",
-                &[],
-            )?;
-            for view in views {
-                plan.after.extend(self.schema(Some(&view))?);
-            }
-            plan.skipped = self.names(
-                "SELECT DISTINCT 'type ' || t.typname::text FROM pg_attribute a \
-                 JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p') \
-                 JOIN pg_namespace n ON n.oid = c.relnamespace \
-                 JOIN pg_type t ON t.oid = a.atttypid AND t.typtype IN ('e', 'd', 'c') \
-                 WHERE n.nspname = ANY (current_schemas(false)) AND a.attnum > 0 \
-                   AND NOT a.attisdropped ORDER BY 1",
-                &[],
-            )?;
-        }
-        Ok(plan)
-    }
-
     fn databases(&mut self) -> Result<ResultSet, ClientError> {
         let names = self.names(
             "SELECT datname::text AS name FROM pg_database WHERE NOT datistemplate ORDER BY 1",
@@ -796,6 +748,10 @@ impl Client for PsqlClient {
             .collect())
     }
 
+    fn exporter(&mut self) -> &mut dyn Export {
+        self
+    }
+
     fn interrupt_handle(&self) -> Arc<dyn Interrupt> {
         Arc::new(PsqlInterrupt {
             token: self.client.cancel_token(),
@@ -809,6 +765,87 @@ impl Client for PsqlClient {
 
     fn prompt_label(&self) -> String {
         format!("{}@{}/{}", self.user, self.host, self.database)
+    }
+}
+
+impl Export for PsqlClient {
+    fn begin_read_only(&mut self) -> Result<(), ClientError> {
+        // Both timestamps are the start of the transaction block's first statement,
+        // so they differ from the second statement of a block on. A simple query
+        // is one message: the extended protocol would split it in two.
+        let fresh = self
+            .client
+            .simple_query("SELECT (transaction_timestamp() = statement_timestamp())::text")
+            .map_err(|e| convert_err(e, Vec::new()))?;
+        let fresh = fresh
+            .iter()
+            .any(|m| matches!(m, SimpleQueryMessage::Row(r) if r.get(0) == Some("true")));
+        if !fresh {
+            return Err(ClientError::Unsupported(
+                "a transaction is open: commit or roll it back first".into(),
+            ));
+        }
+        self.client
+            .simple_query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .map_err(|e| convert_err(e, Vec::new()))?;
+        Ok(())
+    }
+
+    fn end_read_only(&mut self) {
+        let _ = self.client.simple_query("ROLLBACK");
+    }
+
+    fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError> {
+        let mut plan = ExportPlan::default();
+        let mut keys = Vec::new();
+        // Partitions are read through their parent.
+        let tables = self.text_rows(
+            "SELECT c.oid::text, n.nspname::text, c.relname::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition \
+               AND n.nspname = ANY (current_schemas(false)) AND pg_table_is_visible(c.oid) \
+               AND ($1::text IS NULL OR c.relname = $1) \
+             ORDER BY c.relname",
+            &[&table],
+        )?;
+        if let Some(t) = table
+            && tables.is_empty()
+        {
+            return Err(ClientError::Unsupported(format!("no such table: {t}")));
+        }
+        for r in tables {
+            let get = |i: usize| r[i].clone().unwrap_or_default();
+            self.export_table(&mut plan, &mut keys, [&get(0), &get(1), &get(2)])?;
+        }
+        plan.after.append(&mut keys);
+        if table.is_none() {
+            // By age, so a view comes after what it reads.
+            let views = self.names(
+                "SELECT c.relname::text FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('v', 'm') AND n.nspname = ANY (current_schemas(false)) \
+                   AND pg_table_is_visible(c.oid) ORDER BY c.oid",
+                &[],
+            )?;
+            for view in views {
+                plan.after.extend(self.schema(Some(&view))?);
+            }
+            plan.skipped = self.names(
+                "SELECT DISTINCT 'type ' || t.typname::text FROM pg_attribute a \
+                 JOIN pg_class c ON c.oid = a.attrelid AND c.relkind IN ('r', 'p') \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 JOIN pg_type t ON t.oid = a.atttypid AND t.typtype IN ('e', 'd', 'c') \
+                 WHERE n.nspname = ANY (current_schemas(false)) AND a.attnum > 0 \
+                   AND NOT a.attisdropped ORDER BY 1",
+                &[],
+            )?;
+        }
+        Ok(plan)
+    }
+
+    fn resolve_table(&mut self, name: &str) -> Result<String, ClientError> {
+        // Table names differ by case.
+        Ok(name.to_string())
     }
 }
 

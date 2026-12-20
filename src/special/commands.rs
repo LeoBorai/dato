@@ -253,6 +253,22 @@ pub fn import(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
     s.import(&crate::paths::expand_tilde(file), table)
 }
 
+/// `\export @file [table]`, with the same arguments as `\import`.
+pub fn export(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
+    const USAGE: &str = "usage: \\export @file.(csv|json|parquet|sql) [table]";
+    let words = match split_words(arg.unwrap_or_default()) {
+        Ok(w) => w,
+        Err(e) => return vec![Output::Error(e)],
+    };
+    let (file, table) = match words.as_slice() {
+        [file] => (file, None),
+        [file, table] => (file, Some(table.as_str())),
+        _ => return vec![Output::Error(USAGE.into())],
+    };
+    let file = file.strip_prefix('@').unwrap_or(file);
+    s.export(&crate::paths::expand_tilde(file), table)
+}
+
 /// `\\settings [row_limit [value]]`: shows or changes a setting.
 pub fn settings(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
     let mut words = arg.unwrap_or("row_limit").split_whitespace();

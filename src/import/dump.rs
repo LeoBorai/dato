@@ -71,6 +71,14 @@ fn clean(server: Server, text: &str) -> Result<String, ImportError> {
     Ok(sql)
 }
 
+/// The first word of a statement, in lower case.
+fn first_word(stmt: &str) -> String {
+    stmt.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 impl Dump {
     /// Checks that the whole dump can run before any of it does.
     pub fn parse(server: Server, text: &str) -> Result<Self, ImportError> {
@@ -84,7 +92,9 @@ impl Dump {
     }
 
     /// Runs the statements in order, stopping at the first error. The dump
-    /// manages its own transactions, so earlier statements stay applied.
+    /// manages its own transactions, so earlier statements stay applied, except
+    /// those of a transaction the dump opened and did not finish: that one is
+    /// rolled back, rather than left open on the connection.
     pub fn run(
         &self,
         client: &mut dyn Client,
@@ -94,15 +104,24 @@ impl Dump {
         let statements = self.statements(client.server());
         let total = statements.len();
         progress.advance(0, total, "statements");
+        let mut opened = false;
         for (i, stmt) in statements.iter().enumerate() {
             let result = cancel
                 .check()
                 .and_then(|()| Ok(client.execute(stmt).map(drop)?));
             if let Err(e) = result {
+                if opened {
+                    let _ = client.execute("ROLLBACK");
+                }
                 return Err(ImportError::Invalid(format!(
                     "statement {} of {total} failed: {e} ({i} ran before it)",
                     i + 1
                 )));
+            }
+            match first_word(stmt).as_str() {
+                "begin" | "start" => opened = true,
+                "commit" | "end" | "rollback" => opened = false,
+                _ => {}
             }
             progress.advance(i + 1, total, "statements");
         }

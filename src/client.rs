@@ -5,6 +5,7 @@
 //! own submodule (`sqlite`, `mysql`), and [`Connector`] maps a [`Server`] to the
 //! submodule that opens it.
 
+pub mod export;
 pub mod mysql;
 pub mod psql;
 pub mod sqlite;
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 use crate::server::Server;
 
+pub use export::{Export, ReadOnlyClient};
 pub use mysql::MySqlOptions;
 pub use psql::PsqlOptions;
 pub use value::{
@@ -67,9 +69,8 @@ pub trait Client: Send {
     fn columns(&mut self, table: &str) -> Result<Vec<ColumnInfo>, ClientError>;
     /// `CHECK` constraints and foreign keys of one table.
     fn constraints(&mut self, table: &str) -> Result<Constraints, ClientError>;
-    /// How to recreate every table and view of the current database, or only
-    /// `table`. Fails when `table` is not a table.
-    fn export_plan(&mut self, table: Option<&str>) -> Result<ExportPlan, ClientError>;
+    /// This client as an [`Export`], for `\export`.
+    fn exporter(&mut self) -> &mut dyn Export;
     fn interrupt_handle(&self) -> Arc<dyn Interrupt>;
     /// Identifies the connection in the prompt. Read on every prompt, so it may
     /// change during the session (e.g. after MySQL `USE`).
