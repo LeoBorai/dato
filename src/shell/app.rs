@@ -1,34 +1,37 @@
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::time::Duration;
 
 use crossterm::cursor::{MoveTo, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
     Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Clear as ClearWidget, List, ListItem, ListState, Paragraph,
+    Block, Borders, Clear as ClearWidget, List, ListItem, ListState, Paragraph, Scrollbar,
+    ScrollbarOrientation, ScrollbarState,
 };
 use ratatui::{Frame, Terminal};
 use unicode_width::UnicodeWidthStr;
 
 use super::ansi;
 use super::buffer::Buffer;
+use super::clipboard;
 use super::history::InputHistory;
-use crate::dialect::Dialect;
+use crate::client::ResultSet;
 use crate::editor::{Candidate, Kind, candidates, external, spans_with};
 use crate::paging::ResultPage;
 use crate::paths;
+use crate::render::{Format, render_to_string, row_json, stacked_table};
 use crate::server::Server;
-use crate::sql::is_complete_with;
 use crate::tui::session::{Output, PromptInfo, Session};
 use crate::tui::{self, interrupt};
 use crate::ui::organisms::{is_boxed_table, wrap_table};
@@ -61,16 +64,90 @@ enum Entry {
     Table {
         text: String,
         page: Option<Box<ResultPage>>,
+        /// The rows behind `text`, when the shell draws them itself.
+        set: Option<ResultSet>,
     },
     Status(String),
     Error(String),
 }
 
+/// What the results panel shows.
+#[derive(Default)]
+struct Built {
+    /// The top of a table, which stays in place.
+    sticky: Vec<Line<'static>>,
+    /// Everything else, scrolled.
+    body: Vec<Line<'static>>,
+    /// The row each body line belongs to.
+    row_at: Vec<Option<usize>>,
+}
+
+/// Drops the first and last character of a table line: the outer border.
+fn trim_edges(line: &mut Line<'static>) {
+    if let Some(first) = line.spans.first_mut() {
+        let mut chars = first.content.chars();
+        chars.next();
+        first.content = chars.as_str().to_string().into();
+    }
+    if let Some(last) = line.spans.last_mut() {
+        let mut text = last.content.to_string();
+        text.pop();
+        last.content = text.into();
+    }
+}
+
+impl Built {
+    fn plain(&mut self, lines: Vec<Line<'static>>) {
+        self.row_at.extend(lines.iter().map(|_| None));
+        self.body.extend(lines);
+    }
+
+    /// A boxed table: the header down to its rule, then the rows without the rules
+    /// between them, and no bottom border.
+    fn table(&mut self, lines: Vec<Line<'static>>) {
+        let starts = |l: &Line, c: char| l.spans.first().is_some_and(|s| s.content.starts_with(c));
+        let mut row = 0;
+        let mut header = true;
+        for mut line in lines {
+            if header {
+                header = !starts(&line, '╞');
+                // The frame around the table goes; the lines inside stay.
+                if !starts(&line, '┌') {
+                    trim_edges(&mut line);
+                    self.sticky.push(line);
+                }
+            } else if starts(&line, '├') {
+                row += 1;
+            } else if !starts(&line, '└') {
+                trim_edges(&mut line);
+                self.row_at.push(Some(row));
+                self.body.push(line);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
+    /// Panel 1.
     Editor,
+    /// Panel 2.
     Results,
+    /// Panel 3.
+    Logs,
 }
+
+/// A statement that was run.
+struct LogEntry {
+    /// `YYYY-MM-DD HH:MM`, local time.
+    when: String,
+    sql: String,
+}
+
+/// Statements kept in the log.
+const LOG_KEPT: usize = 500;
+/// Width of the log panel, in percent of the top row.
+const LOG_SHARE: u16 = 30;
 
 /// Suggestions below the editor's cursor.
 struct Menu {
@@ -87,19 +164,26 @@ struct Screen {
 
 fn enter() -> io::Result<()> {
     enable_raw_mode()?;
-    execute!(
-        io::stdout(),
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        EnableBracketedPaste
-    )
+    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    // Clicks and the wheel only (with SGR coordinates). Tracking every pointer
+    // move would flood the shell with events it has no use for.
+    print!("\x1b[?1000h\x1b[?1006h");
+    // Where the terminal can tell Cmd+C from Ctrl+C, it says so.
+    if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
+        execute!(
+            io::stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+    }
+    io::stdout().flush()
 }
 
 fn leave() {
+    print!("\x1b[?1006l\x1b[?1000l");
     let _ = execute!(
         io::stdout(),
+        PopKeyboardEnhancementFlags,
         DisableBracketedPaste,
-        DisableMouseCapture,
         LeaveAlternateScreen,
         Show
     );
@@ -191,6 +275,28 @@ struct App {
     /// Where the panels were drawn, for mouse clicks.
     editor_area: Rect,
     results_area: Rect,
+    /// The row under the pointer or the keyboard, and what the last draw knows
+    /// of the rows on screen: the row each body line belongs to, and where the
+    /// body starts.
+    hover: Option<usize>,
+    row_at: Vec<Option<usize>>,
+    body_y: u16,
+    /// Shown in the footer until the next key.
+    notice: Option<String>,
+    /// A page is being read; nothing else may start meanwhile.
+    loading: bool,
+    /// Statements run in this session; the selected one counts from the newest.
+    logs: Vec<LogEntry>,
+    log_sel: usize,
+    log_top: usize,
+    logs_area: Rect,
+    /// Width of the line numbers beside the query, with their space.
+    gutter_w: u16,
+    /// For Ctrl+Z / Ctrl+Y: text and cursor before each edit.
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    /// The last key typed a character, so the next one joins the same edit.
+    typing: bool,
 }
 
 impl App {
@@ -203,8 +309,8 @@ impl App {
             history: InputHistory::load(paths::history_file()),
             menu: None,
             focus: Focus::Editor,
-            // Wide tables fit the panel instead of running off its edge.
-            wrapped: true,
+            // `w` wraps wide tables to the panel.
+            wrapped: false,
             running: false,
             modal: false,
             confirm_quit: false,
@@ -218,6 +324,19 @@ impl App {
             editor_top: 0,
             editor_area: Rect::default(),
             results_area: Rect::default(),
+            hover: None,
+            row_at: Vec::new(),
+            body_y: 0,
+            notice: None,
+            loading: false,
+            logs: Vec::new(),
+            log_sel: 0,
+            log_top: 0,
+            logs_area: Rect::default(),
+            gutter_w: 3,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
         }
     }
 
@@ -241,11 +360,22 @@ impl App {
                     match m.kind {
                         MouseEventKind::Down(MouseButton::Left) => {
                             let at = Position::new(m.column, m.row);
-                            if self.editor_area.contains(at) {
+                            if self.logs_area.contains(at) {
+                                self.focus = Focus::Logs;
+                                self.menu = None;
+                                let k = (m.row.saturating_sub(self.logs_area.y + 1)) as usize
+                                    + self.log_top;
+                                if k < self.logs.len() {
+                                    self.log_sel = k;
+                                }
+                            } else if self.editor_area.contains(at) {
                                 self.focus = Focus::Editor;
                             } else if self.results_area.contains(at) {
                                 self.focus = Focus::Results;
                                 self.menu = None;
+                                if let Some(row) = self.row_under(m.row) {
+                                    self.select_row(row as isize);
+                                }
                             }
                         }
                         MouseEventKind::ScrollUp => self.scroll_by(-(WHEEL as isize)),
@@ -282,6 +412,7 @@ impl App {
         self.shown = index.min(self.results.len().saturating_sub(1));
         self.scroll = 0;
         self.left = 0;
+        self.hover = None;
     }
 
     /// Adds to the newest result.
@@ -295,35 +426,115 @@ impl App {
         self.shown = self.results.len() - 1;
     }
 
-    fn lines(&self, width: usize) -> Vec<Line<'static>> {
+    /// The result on screen as lines: the header of a table stays apart so it
+    /// can stay put, and the body is compact, one block of lines per row.
+    fn build(&self, width: usize) -> Built {
         let dim = Style::default().fg(Color::DarkGray);
-        let mut lines = Vec::new();
+        let mut built = Built::default();
         let Some(group) = self.results.get(self.shown) else {
-            return lines;
+            return built;
         };
         for entry in &group.entries {
             match entry {
-                Entry::Text(t) => lines.extend(ansi::parse(t)),
-                Entry::Table { text, page } => {
+                Entry::Text(t) => built.plain(ansi::parse(t)),
+                Entry::Table { text, page, set } => {
                     let text = if self.wrapped {
                         wrap_table(text, width).unwrap_or_else(|| text.clone())
                     } else {
                         text.clone()
                     };
-                    lines.extend(ansi::parse(&text));
-                    if let Some(p) = page.as_ref().filter(|p| p.is_partial()) {
-                        let note = format!("-- {} (row_limit {}) --", p.summary(), p.limit);
-                        lines.push(Line::styled(note, dim));
+                    let lines = ansi::parse(&text);
+                    if set.is_some() && built.sticky.is_empty() && is_boxed_table(&text) {
+                        built.table(lines);
+                    } else {
+                        built.plain(lines);
                     }
+                    let _ = page;
                 }
-                Entry::Status(s) => lines.push(Line::styled(s.clone(), dim)),
+                Entry::Status(s) => built.plain(vec![Line::styled(s.clone(), dim)]),
                 Entry::Error(e) => {
                     let text = format!("⚠ Error: {e}");
-                    lines.push(Line::styled(text, Style::default().fg(Color::Red)));
+                    built.plain(vec![Line::styled(text, Style::default().fg(Color::Red))]);
                 }
             }
         }
-        lines
+        built
+    }
+
+    fn current_page(&self) -> Option<&ResultPage> {
+        self.results
+            .get(self.shown)?
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Table { page: Some(p), .. } => Some(p.as_ref()),
+                _ => None,
+            })
+    }
+
+    /// The rows of the result on screen.
+    fn current_set(&self) -> Option<&ResultSet> {
+        self.results
+            .get(self.shown)?
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Table { set: Some(s), .. } => Some(s),
+                _ => None,
+            })
+    }
+
+    fn has_rows(&self) -> bool {
+        self.row_at.iter().any(Option::is_some)
+    }
+
+    fn select_row(&mut self, row: isize) {
+        let count = self.row_at.iter().flatten().max().map_or(0, |m| m + 1);
+        if count == 0 {
+            return;
+        }
+        let row = row.clamp(0, count as isize - 1) as usize;
+        self.hover = Some(row);
+        let first = self.row_at.iter().position(|r| *r == Some(row));
+        let last = self.row_at.iter().rposition(|r| *r == Some(row));
+        if let (Some(first), Some(last)) = (first, last) {
+            if first < self.scroll {
+                self.scroll = first;
+            } else if last >= self.scroll + self.view_h {
+                self.scroll = (last + 1).saturating_sub(self.view_h);
+            }
+        }
+    }
+
+    /// The row drawn under the screen row `y`.
+    fn row_under(&self, y: u16) -> Option<usize> {
+        let line = (y.checked_sub(self.body_y)? as usize) + self.scroll;
+        self.row_at.get(line).copied().flatten()
+    }
+
+    /// Copies the selected row (or, with `all`, every row) as JSON.
+    fn copy_json(&mut self, all: bool) {
+        let Some(set) = self.current_set() else {
+            self.notice = Some("Nothing to copy: the result has no rows".into());
+            return;
+        };
+        let (text, what) = if all {
+            (
+                render_to_string(set, Format::Json),
+                format!("all {} rows", set.rows.len()),
+            )
+        } else {
+            let Some(row) = self.hover else {
+                self.notice = Some("Select a row first: hover it or use Up/Down".into());
+                return;
+            };
+            (
+                row_json(set, row).unwrap_or_default(),
+                format!("row {}", row + 1),
+            )
+        };
+        clipboard::copy(&text);
+        self.notice = Some(format!("Copied {what} as JSON"));
     }
 
     fn max_scroll(&self) -> usize {
@@ -352,23 +563,31 @@ impl App {
         .areas(area);
         self.draw_header(f, header);
         self.results_area = Rect::default();
+        self.logs_area = Rect::default();
         self.editor_area = body;
         if self.modal {
             self.draw_editor(f, body);
             self.draw_menu(f, body);
         } else {
             let percent = match self.focus {
-                Focus::Editor => EDITOR_SHARE,
                 Focus::Results => EDITOR_SHARE_RESULTS,
+                Focus::Editor | Focus::Logs => EDITOR_SHARE,
             };
             let share = (body.height * percent / 100)
                 .max(3)
                 .min(body.height.saturating_sub(3));
-            let [editor, results] =
+            let [top, results] =
                 Layout::vertical([Constraint::Length(share), Constraint::Min(1)]).areas(body);
+            let [editor, logs] = Layout::horizontal([
+                Constraint::Percentage(100 - LOG_SHARE),
+                Constraint::Percentage(LOG_SHARE),
+            ])
+            .areas(top);
             self.editor_area = editor;
+            self.logs_area = logs;
             self.results_area = results;
             self.draw_results(f, results);
+            self.draw_logs(f, logs);
             self.draw_editor(f, editor);
             self.draw_menu(f, editor);
         }
@@ -425,7 +644,7 @@ impl App {
     }
 
     fn draw_results(&mut self, f: &mut Frame, area: Rect) {
-        let mut title = " Results".to_string();
+        let mut title = " [2] Results".to_string();
         if !self.results.is_empty() {
             title += &format!(" {}/{}", self.shown + 1, self.results.len());
             let sql = self.results[self.shown].sql.lines().next().unwrap_or("");
@@ -438,13 +657,38 @@ impl App {
         }
         let outer = self.panel(String::new(), self.focus == Focus::Results);
         let inner = outer.inner(area);
-        let lines = self.lines(inner.width as usize);
-        self.view_h = inner.height as usize;
+        let built = self.build(inner.width as usize);
+        let sticky = built.sticky.len().min(inner.height as usize);
+        self.view_h = (inner.height as usize).saturating_sub(sticky);
         self.view_w = inner.width as usize;
-        self.total = lines.len();
-        self.content_w = lines.iter().map(Line::width).max().unwrap_or(0);
+        self.total = built.body.len();
+        self.content_w = built
+            .sticky
+            .iter()
+            .chain(&built.body)
+            .map(Line::width)
+            .max()
+            .unwrap_or(0);
         self.scroll = self.scroll.min(self.max_scroll());
         self.left = self.left.min(self.content_w.saturating_sub(self.view_w));
+        self.row_at = built.row_at;
+        self.body_y = inner.y + sticky as u16;
+        let rows = self.row_at.iter().flatten().max().map(|m| m + 1);
+        if self.loading {
+            title += " · ⟳ Loading page...";
+        } else if let Some(p) = self.current_page().filter(|p| p.is_partial()) {
+            title += &format!(" · {} (row_limit {})", p.summary(), p.limit);
+        }
+        if let Some(rows) = rows {
+            self.hover = self.hover.filter(|h| *h < rows);
+            if self.focus == Focus::Results && self.hover.is_none() {
+                self.hover = Some(0);
+            }
+            let at = self.hover.map_or(String::new(), |h| format!("{}/", h + 1));
+            title += &format!(" · row {at}{rows}");
+        } else {
+            self.hover = None;
+        }
         if self.total > self.view_h {
             let end = (self.scroll + self.view_h).min(self.total);
             title += &format!(" · lines {}-{end} of {}", self.scroll + 1, self.total);
@@ -455,26 +699,126 @@ impl App {
         }
         title.push(' ');
         f.render_widget(outer.title(title), area);
-        let visible: Vec<Line> = lines
+
+        let head = Rect::new(inner.x, inner.y, inner.width, sticky as u16);
+        let body = Rect::new(
+            inner.x,
+            inner.y + sticky as u16,
+            inner.width,
+            self.view_h as u16,
+        );
+        f.render_widget(
+            Paragraph::new(built.sticky).scroll((0, self.left as u16)),
+            head,
+        );
+        // The same colors as the selected suggestion.
+        let highlight = Style::default().bg(Color::Cyan).fg(Color::Black);
+        let visible: Vec<Line> = built
+            .body
             .into_iter()
+            .enumerate()
             .skip(self.scroll)
             .take(self.view_h)
+            .map(|(i, line)| match (self.row_at[i], self.hover) {
+                (Some(r), Some(h)) if r == h && self.focus == Focus::Results => {
+                    let mut line = line.style(highlight);
+                    for span in &mut line.spans {
+                        span.style = span.style.patch(highlight);
+                    }
+                    line
+                }
+                _ => line,
+            })
             .collect();
-        f.render_widget(Paragraph::new(visible).scroll((0, self.left as u16)), inner);
+        f.render_widget(Paragraph::new(visible).scroll((0, self.left as u16)), body);
+        if self.total > self.view_h {
+            let mut state = ScrollbarState::new(self.total - self.view_h).position(self.scroll);
+            f.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight),
+                Rect::new(area.x, body.y, area.width, body.height).inner(Margin {
+                    vertical: 0,
+                    horizontal: 0,
+                }),
+                &mut state,
+            );
+        }
+    }
+
+    /// The statements run so far, newest first: when, a divider, the SQL.
+    fn draw_logs(&mut self, f: &mut Frame, area: Rect) {
+        let dim = Style::default().fg(Color::DarkGray);
+        let outer = self.panel(" [3] Logs ".into(), self.focus == Focus::Logs);
+        let inner = outer.inner(area);
+        f.render_widget(outer, area);
+        let height = inner.height as usize;
+        let width = inner.width as usize;
+        if self.logs.is_empty() {
+            f.render_widget(Paragraph::new(Line::styled("No queries yet", dim)), inner);
+            return;
+        }
+        self.log_sel = self.log_sel.min(self.logs.len() - 1);
+        if self.log_sel < self.log_top {
+            self.log_top = self.log_sel;
+        } else if self.log_sel >= self.log_top + height {
+            self.log_top = self.log_sel + 1 - height;
+        }
+        let stamp = "0000-00-00 00:00".len();
+        let with_time = width > stamp + 3;
+        let rows: Vec<Line> = self
+            .logs
+            .iter()
+            .rev()
+            .enumerate()
+            .skip(self.log_top)
+            .take(height)
+            .map(|(k, entry)| {
+                let sql = entry.sql.split_whitespace().collect::<Vec<_>>().join(" ");
+                let room = width.saturating_sub(if with_time { stamp + 3 } else { 0 });
+                let cut: String = sql.chars().take(room).collect();
+                let cut = if cut.chars().count() < sql.chars().count() && room > 1 {
+                    format!("{}…", cut.chars().take(room - 1).collect::<String>())
+                } else {
+                    cut
+                };
+                let mut spans = Vec::new();
+                if with_time {
+                    spans.push(Span::styled(entry.when.clone(), dim));
+                    spans.push(Span::styled(" │ ", dim));
+                }
+                spans.push(Span::raw(cut));
+                let line = Line::from(spans);
+                if k == self.log_sel && self.focus == Focus::Logs {
+                    line.style(Style::default().bg(Color::Indexed(238)))
+                } else {
+                    line
+                }
+            })
+            .collect();
+        f.render_widget(Paragraph::new(rows), inner);
     }
 
     fn draw_editor(&mut self, f: &mut Frame, area: Rect) {
         let dim = Style::default().fg(Color::DarkGray);
         let title = if self.modal {
-            " Command/Query · full screen (F2 to close) "
+            " [1] Command/Query · full screen (F2 to close) "
         } else {
-            " Command/Query "
+            " [1] Command/Query "
         };
         let outer = self.panel(title.to_string(), self.focus == Focus::Editor);
         let inner = outer.inner(area);
         f.render_widget(outer, area);
+        let digits = self
+            .input
+            .text()
+            .matches('\n')
+            .count()
+            .saturating_add(1)
+            .to_string()
+            .len();
+        self.gutter_w = (digits.max(2) + 1) as u16;
         let [gutter, text] =
-            Layout::horizontal([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+            Layout::horizontal([Constraint::Length(self.gutter_w), Constraint::Min(1)])
+                .areas(inner);
 
         let (row, col) = self.input.position();
         let height = inner.height as usize;
@@ -495,17 +839,9 @@ impl App {
             .skip(self.editor_top)
             .take(height)
             .collect();
+        let numbers: usize = (self.gutter_w - 1) as usize;
         let marks: Vec<Line> = (0..lines.len())
-            .map(|i| {
-                Line::styled(
-                    if self.editor_top + i == 0 {
-                        "▶ "
-                    } else {
-                        "↩ "
-                    },
-                    dim,
-                )
-            })
+            .map(|i| Line::styled(format!("{:>numbers$} ", self.editor_top + i + 1), dim))
             .collect();
         f.render_widget(Paragraph::new(marks), gutter);
         f.render_widget(
@@ -523,15 +859,20 @@ impl App {
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
         let dim = Style::default().fg(Color::DarkGray);
-        let text = if self.running {
+        let text = if let Some(notice) = &self.notice {
+            notice.clone()
+        } else if self.running {
             "Running... Ctrl-C to cancel".to_string()
         } else if self.focus == Focus::Results {
             let wrap = if self.wrapped { "w unwrap" } else { "w wrap" };
             format!(
-                "arrows/jk scroll · g/G · [ ] previous/next result · {wrap} · Alt+←/→ page · q/Esc/i back to the query"
+                "[2] Results · ↑/↓ row · Cmd+C/c copy row as JSON · C copy all · ←/→ scroll · [ ] result · {wrap} · Ctrl+←/→ page · [1] editor · [3] logs"
             )
+        } else if self.focus == Focus::Logs {
+            "[3] Logs · ↑/↓ choose · Enter load into the editor · [1] editor · [2] results"
+                .to_string()
         } else {
-            "Enter run · Ctrl-J newline · Tab complete · F2 full screen · Ctrl-O editor · Esc results · PgUp/PgDn scroll · Ctrl-D quit".to_string()
+            "[1] Editor · Alt+Enter/F5 run · Ctrl+↑/↓ history · Ctrl-D delete line · Tab complete · F2 full screen · Ctrl-O $EDITOR · Alt+2 results · Alt+3 logs · Ctrl-C quit".to_string()
         };
         f.render_widget(Paragraph::new(Line::styled(text, dim)), area);
     }
@@ -553,7 +894,7 @@ impl App {
         let line_from = before.rfind('\n').map_or(0, |i| i + 1);
         let start = menu.start.clamp(line_from, before.len());
         let start_col = UnicodeWidthStr::width(&before[line_from..start]);
-        let x = (editor.x + 3 + start_col as u16)
+        let x = (editor.x + 1 + self.gutter_w + start_col as u16)
             .saturating_sub(self.editor_left as u16)
             .min(screen.width.saturating_sub(width));
 
@@ -603,6 +944,7 @@ impl App {
 
     /// Returns whether to quit.
     fn on_key(&mut self, screen: &mut Screen, key: KeyEvent) -> bool {
+        self.notice = None;
         let ctrl_c =
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         if self.confirm_quit {
@@ -621,6 +963,12 @@ impl App {
             }
             return false;
         }
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && let KeyCode::Char(c @ '1'..='3') = key.code
+        {
+            self.focus_panel(c);
+            return false;
+        }
         if ctrl_c {
             self.confirm_quit = true;
             self.menu = None;
@@ -628,28 +976,82 @@ impl App {
         }
         match self.focus {
             Focus::Editor => self.on_editor_key(screen, key),
-            Focus::Results => self.on_results_key(key),
+            Focus::Results => self.on_results_key(screen, key),
+            Focus::Logs => self.on_logs_key(key),
         }
     }
 
-    fn on_results_key(&mut self, key: KeyEvent) -> bool {
+    fn focus_panel(&mut self, digit: char) {
+        self.menu = None;
+        self.focus = match digit {
+            '1' => Focus::Editor,
+            '2' => Focus::Results,
+            _ => Focus::Logs,
+        };
+        if self.focus != Focus::Editor {
+            self.modal = false;
+        }
+    }
+
+    fn on_logs_key(&mut self, key: KeyEvent) -> bool {
+        let last = self.logs.len().saturating_sub(1);
+        let page = self.logs_area.height.saturating_sub(3).max(1) as usize;
+        match key.code {
+            KeyCode::Char(c @ '1'..='3') => self.focus_panel(c),
+            KeyCode::Char('q' | 'i') | KeyCode::Esc => self.focus = Focus::Editor,
+            KeyCode::Up | KeyCode::Char('k') => self.log_sel = self.log_sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.log_sel = (self.log_sel + 1).min(last),
+            KeyCode::PageUp => self.log_sel = self.log_sel.saturating_sub(page),
+            KeyCode::PageDown => self.log_sel = (self.log_sel + page).min(last),
+            KeyCode::Char('g') | KeyCode::Home => self.log_sel = 0,
+            KeyCode::Char('G') | KeyCode::End => self.log_sel = last,
+            KeyCode::Enter => {
+                if let Some(entry) = self.logs.iter().rev().nth(self.log_sel) {
+                    let sql = entry.sql.clone();
+                    self.snapshot();
+                    self.input.set(&sql);
+                    self.focus = Focus::Editor;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn on_results_key(&mut self, screen: &mut Screen, key: KeyEvent) -> bool {
         let page = self.view_h.saturating_sub(1).max(1) as isize;
-        if key.modifiers.contains(KeyModifiers::ALT) {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+        {
             match key.code {
-                KeyCode::Left => self.turn(false),
-                KeyCode::Right => self.turn(true),
+                KeyCode::Left => self.turn(screen, false),
+                KeyCode::Right => self.turn(screen, true),
                 _ => {}
             }
             return false;
         }
         match key.code {
+            KeyCode::Char(c @ '1'..='3') => self.focus_panel(c),
             KeyCode::Char('q' | 'i') | KeyCode::Esc | KeyCode::Enter => self.focus = Focus::Editor,
+            KeyCode::Up | KeyCode::Char('k') if !self.row_at.is_empty() && self.has_rows() => {
+                let at = self.hover.map_or(0, |h| h as isize - 1);
+                self.select_row(at);
+            }
+            KeyCode::Down | KeyCode::Char('j') if self.has_rows() => {
+                let at = self.hover.map_or(0, |h| h as isize + 1);
+                self.select_row(at);
+            }
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
+            KeyCode::Char('c' | 'y') => self.copy_json(false),
+            KeyCode::Char('C' | 'Y') => self.copy_json(true),
             KeyCode::Left | KeyCode::Char('h') => self.scroll_left(-(H_STEP as isize)),
             KeyCode::Right | KeyCode::Char('l') => self.scroll_left(H_STEP as isize),
             KeyCode::PageUp => self.scroll_by(-page),
             KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_by(page),
+            KeyCode::Char('g') if self.has_rows() => self.select_row(0),
+            KeyCode::Char('G') if self.has_rows() => self.select_row(isize::MAX / 2),
             KeyCode::Char('g') => self.scroll_by(-(self.total as isize)),
             KeyCode::Char('G') => self.scroll_by(self.total as isize),
             KeyCode::Home => self.left = 0,
@@ -666,12 +1068,38 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let page = self.view_h.saturating_sub(1).max(1) as isize;
+        // Edits are undone one run of typing at a time.
+        let typed = matches!(key.code, KeyCode::Char(_)) && !ctrl && !alt;
+        let moves = matches!(
+            key.code,
+            KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Esc
+                | KeyCode::Tab
+                | KeyCode::BackTab
+                | KeyCode::F(_)
+        ) || (ctrl
+            && matches!(key.code, KeyCode::Char('a' | 'e' | 'z' | 'y' | 'f' | 'o')));
+        if typed {
+            if !self.typing {
+                self.snapshot();
+            }
+        } else if !moves {
+            self.snapshot();
+        }
+        self.typing = typed;
         match key.code {
+            KeyCode::Char('z') if ctrl => self.undo_edit(),
+            KeyCode::Char('y') if ctrl => self.redo_edit(),
             KeyCode::Char('d') if ctrl => {
-                if self.input.is_empty() {
-                    return true;
-                }
-                self.input.delete();
+                self.input.delete_line();
+                self.menu = None;
             }
             KeyCode::Char('x') if ctrl => {
                 self.input.clear();
@@ -683,6 +1111,7 @@ impl App {
                 self.shown = 0;
             }
             KeyCode::F(2) => self.modal = !self.modal,
+            KeyCode::F(5) => return self.submit(screen),
             KeyCode::Char('f') if ctrl => self.modal = !self.modal,
             KeyCode::Char('o') if ctrl => self.open_external(screen),
             KeyCode::Char('j') if ctrl => self.newline(),
@@ -691,6 +1120,9 @@ impl App {
             KeyCode::Char('k') if ctrl => self.input.kill_to_end(),
             KeyCode::Char('u') if ctrl => self.input.kill_to_start(),
             KeyCode::Char('w') if ctrl => self.input.delete_word_left(),
+            // History of statements run, on the keys an editor leaves free.
+            KeyCode::Up if ctrl || alt => self.recall(true),
+            KeyCode::Down if ctrl || alt => self.recall(false),
             KeyCode::Left if ctrl || alt => {
                 self.input.word_left();
                 self.menu = None;
@@ -701,12 +1133,11 @@ impl App {
             }
             KeyCode::Char('b') if alt => self.input.word_left(),
             KeyCode::Char('f') if alt => self.input.word_right(),
-            KeyCode::Enter if alt => return self.submit(screen),
+            // Enter is a line break, as in any editor; running is a chord.
+            KeyCode::Enter if alt || ctrl => return self.submit(screen),
             KeyCode::Enter => {
                 if let Some(menu) = self.menu.take() {
                     self.accept(menu);
-                } else if self.complete() {
-                    return self.submit(screen);
                 } else {
                     self.newline();
                 }
@@ -731,12 +1162,10 @@ impl App {
             }
             KeyCode::Up => match &mut self.menu {
                 Some(m) => m.selected = (m.selected + m.items.len() - 1) % m.items.len(),
-                None if self.input.on_first_line() => self.recall(true),
                 None => self.input.up(),
             },
             KeyCode::Down => match &mut self.menu {
                 Some(m) => m.selected = (m.selected + 1) % m.items.len(),
-                None if self.input.on_last_line() => self.recall(false),
                 None => self.input.down(),
             },
             KeyCode::Left => {
@@ -769,14 +1198,44 @@ impl App {
         false
     }
 
-    fn newline(&mut self) {
-        self.input.insert_char('\n');
-        self.menu = None;
+    /// Remembers the text and cursor before an edit.
+    fn snapshot(&mut self) {
+        let state = (self.input.text().to_string(), self.input.cursor());
+        if self.undo.last().is_some_and(|last| last.0 == state.0) {
+            return;
+        }
+        self.undo.push(state);
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
     }
 
-    /// Whether Enter submits: the statement is finished, or it is a command.
-    fn complete(&self) -> bool {
-        is_complete_with(self.input.text(), &self.server().lex_rules())
+    fn undo_edit(&mut self) {
+        if let Some((text, cursor)) = self.undo.pop() {
+            self.redo
+                .push((self.input.text().to_string(), self.input.cursor()));
+            self.input.restore(&text, cursor);
+            self.menu = None;
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        if let Some((text, cursor)) = self.redo.pop() {
+            self.undo
+                .push((self.input.text().to_string(), self.input.cursor()));
+            self.input.restore(&text, cursor);
+            self.menu = None;
+        }
+    }
+
+    /// A line break that keeps the indentation of the current line.
+    fn newline(&mut self) {
+        let before = &self.input.text()[..self.input.cursor()];
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        let indent: String = line.chars().take_while(|c| *c == ' ').collect();
+        self.input.insert(&format!("\n{indent}"));
+        self.menu = None;
     }
 
     fn recall(&mut self, older: bool) {
@@ -854,6 +1313,14 @@ impl App {
             return false;
         }
         self.history.push(&text);
+        self.logs.push(LogEntry {
+            when: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            sql: text.clone(),
+        });
+        if self.logs.len() > LOG_KEPT {
+            self.logs.remove(0);
+        }
+        self.log_sel = 0;
         // The statement stays in the panel to be edited and run again.
         self.begin(text.clone());
         self.modal = false;
@@ -877,17 +1344,46 @@ impl App {
     /// Shows what a statement produced. Returns whether to quit.
     fn apply(&mut self, screen: &mut Screen, outputs: Vec<Output>) -> bool {
         let mut quit = false;
+        // The rows behind the tables, when they line up with them one to one.
+        let tables = outputs
+            .iter()
+            .filter(|o| matches!(o, Output::Text(_) | Output::Page(_)))
+            .count();
+        let mut sets = self.session.take_sets().into_iter();
+        let paired = |n: usize, sets: &mut std::vec::IntoIter<ResultSet>| {
+            (sets.len() == n).then(|| sets.next()).flatten()
+        };
+        let mut left = tables;
         for output in outputs {
             match output {
-                Output::Text(t) if is_boxed_table(&t) => self.push(Entry::Table {
-                    text: t,
-                    page: None,
-                }),
-                Output::Text(t) => self.push(Entry::Text(t)),
-                Output::Page(page) => self.push(Entry::Table {
-                    text: page.text.clone(),
-                    page: Some(page),
-                }),
+                Output::Text(t) if is_boxed_table(&t) => {
+                    let set = paired(left, &mut sets);
+                    left = left.saturating_sub(1);
+                    let text = set.as_ref().map_or(t, |s| stacked_table(s, true));
+                    self.push(Entry::Table {
+                        text,
+                        page: None,
+                        set,
+                    })
+                }
+                Output::Text(t) => {
+                    left = left.saturating_sub(1);
+                    sets.next();
+                    self.push(Entry::Text(t))
+                }
+                Output::Page(page) => {
+                    let set = paired(left, &mut sets);
+                    left = left.saturating_sub(1);
+                    let text = match &set {
+                        Some(s) if is_boxed_table(&page.text) => stacked_table(s, true),
+                        _ => page.text.clone(),
+                    };
+                    self.push(Entry::Table {
+                        text,
+                        page: Some(page),
+                        set,
+                    })
+                }
                 Output::Status(s) => self.push(Entry::Status(s)),
                 Output::Error(e) => self.push(Entry::Error(e)),
                 Output::Disconnected(t) => {
@@ -936,35 +1432,77 @@ impl App {
         }
     }
 
-    /// Reads the next (or previous) page of the limited result on screen.
-    fn turn(&mut self, next: bool) {
+    /// Reads the next (or previous) page of the limited result on screen. One
+    /// request runs at a time: keys typed meanwhile are dropped, not queued.
+    fn turn(&mut self, screen: &mut Screen, next: bool) {
+        if self.loading {
+            return;
+        }
+        let offset = match self.current_page().filter(|p| p.is_partial()) {
+            None => {
+                self.notice = Some("This result has a single page".into());
+                return;
+            }
+            Some(p) if next && p.has_next() => p.offset + p.limit,
+            Some(p) if !next && p.has_previous() => p.offset.saturating_sub(p.limit),
+            Some(_) => {
+                let which = if next { "last" } else { "first" };
+                self.notice = Some(format!("Already on the {which} page"));
+                return;
+            }
+        };
+        self.loading = true;
+        self.running = true;
+        let _ = screen.terminal.draw(|f| self.draw(f));
+        // As for a statement: cooked mode lets Ctrl-C interrupt the request.
+        let _ = disable_raw_mode();
+        let result = self.read_page(offset);
+        let _ = enable_raw_mode();
+        while event::poll(Duration::ZERO).unwrap_or(false) {
+            let _ = event::read();
+        }
+        self.running = false;
+        self.loading = false;
+        match result {
+            Ok(()) => {
+                self.hover = None;
+                self.scroll = 0;
+                // The timing line belonged to the first page.
+                if let Some(group) = self.results.get_mut(self.shown) {
+                    group.entries.retain(|e| !matches!(e, Entry::Status(_)));
+                }
+            }
+            Err(e) => self.push(Entry::Error(e)),
+        }
+    }
+
+    fn read_page(&mut self, offset: u64) -> Result<(), String> {
         let Self {
             results,
             session,
             shown,
             ..
         } = self;
-        let Some(group) = results.get_mut(*shown) else {
-            return;
+        let group = results.get_mut(*shown).ok_or("no result")?;
+        let (text, page, set) = group
+            .entries
+            .iter_mut()
+            .find_map(|e| match e {
+                Entry::Table {
+                    text,
+                    page: Some(page),
+                    set,
+                } => Some((text, page, set)),
+                _ => None,
+            })
+            .ok_or("no page")?;
+        session.turn_page(page, offset)?;
+        *set = session.take_sets().pop();
+        *text = match set {
+            Some(s) if is_boxed_table(&page.text) => stacked_table(s, true),
+            _ => page.text.clone(),
         };
-        let Some((text, page)) = group.entries.iter_mut().find_map(|e| match e {
-            Entry::Table {
-                text,
-                page: Some(page),
-            } if page.is_partial() => Some((text, page)),
-            _ => None,
-        }) else {
-            return;
-        };
-        let offset = match (next, page.has_next(), page.has_previous()) {
-            (true, true, _) => page.offset + page.limit,
-            (false, _, true) => page.offset.saturating_sub(page.limit),
-            _ => return,
-        };
-        match session.turn_page(page, offset) {
-            Ok(()) => *text = page.text.clone(),
-            Err(e) => self.push(Entry::Error(e)),
-        }
+        Ok(())
     }
 }
 

@@ -91,6 +91,18 @@ pub fn render_to_string_with(rs: &ResultSet, format: Format, colors: bool) -> St
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// The default table with column types stacked under the names.
+pub fn stacked_table(rs: &ResultSet, colors: bool) -> String {
+    let mut buf = Vec::new();
+    table::render_stacked(rs, colors, &mut buf).expect("writing to a Vec cannot fail");
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Row `i` as a pretty-printed JSON object.
+pub fn row_json(rs: &ResultSet, i: usize) -> Option<String> {
+    json::row_to_string(rs, i)
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

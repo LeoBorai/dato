@@ -4,6 +4,7 @@
 mod ansi;
 mod app;
 mod buffer;
+mod clipboard;
 mod history;
 
 pub use app::run;

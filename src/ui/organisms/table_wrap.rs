@@ -8,8 +8,8 @@ use crate::ui::atoms::{clip, visible_width};
 /// Whether `text` is a table of the default (boxed) format.
 pub fn is_boxed_table(text: &str) -> bool {
     let mut lines = text.lines();
-    lines.next().is_some_and(|l| l.starts_with('┌'))
-        && lines.nth(1).is_some_and(|l| l.starts_with('╞'))
+    // The header is a line of names, and in the stacked table one of types too.
+    lines.next().is_some_and(|l| l.starts_with('┌')) && lines.take(3).any(|l| l.starts_with('╞'))
 }
 
 /// Columns are never narrowed below this (or their own width, if smaller).

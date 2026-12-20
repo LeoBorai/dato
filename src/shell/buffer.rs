@@ -22,8 +22,13 @@ impl Buffer {
         self.cursor
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+    /// Puts back a text and cursor taken earlier.
+    pub fn restore(&mut self, text: &str, cursor: usize) {
+        self.text = text.to_string();
+        self.cursor = cursor.min(self.text.len());
+        while !self.text.is_char_boundary(self.cursor) {
+            self.cursor -= 1;
+        }
     }
 
     pub fn clear(&mut self) {
@@ -43,14 +48,6 @@ impl Buffer {
         let row = before.matches('\n').count();
         let start = before.rfind('\n').map_or(0, |i| i + 1);
         (row, UnicodeWidthStr::width(&before[start..]))
-    }
-
-    pub fn on_first_line(&self) -> bool {
-        !self.text[..self.cursor].contains('\n')
-    }
-
-    pub fn on_last_line(&self) -> bool {
-        !self.text[self.cursor..].contains('\n')
     }
 
     pub fn insert(&mut self, s: &str) {
@@ -110,6 +107,26 @@ impl Buffer {
         self.text[self.cursor..]
             .find('\n')
             .map_or(self.text.len(), |i| self.cursor + i)
+    }
+
+    /// Removes the line the cursor is on, with its line break. The cursor
+    /// lands on the same column of the line that takes its place.
+    pub fn delete_line(&mut self) {
+        let (row, col) = self.position();
+        let start = self.line_start();
+        let end = self.line_end();
+        if end < self.text.len() {
+            self.text.replace_range(start..=end, "");
+            self.cursor = start;
+            self.to(row, col);
+        } else if start > 0 {
+            // The last line: its break goes with it, and the cursor moves up.
+            self.text.replace_range(start - 1..end, "");
+            self.cursor = start - 1;
+            self.to(row - 1, col);
+        } else {
+            self.clear();
+        }
     }
 
     pub fn home(&mut self) {
@@ -223,7 +240,6 @@ mod tests {
         assert_eq!(b.position(), (1, 2));
         b.up();
         assert_eq!(b.position(), (0, 2));
-        assert!(b.on_first_line() && !b.on_last_line());
         b.down();
         b.down();
         assert_eq!(b.position(), (2, 2));
@@ -242,6 +258,33 @@ mod tests {
         assert_eq!(b.text(), "select  name");
         b.kill_to_start();
         assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn deletes_the_current_line() {
+        let mut b = buf("one\ntwo\nthree");
+        b.up();
+        b.delete_line();
+        assert_eq!((b.text(), b.position()), ("one\nthree", (1, 3)));
+        b.delete_line();
+        assert_eq!((b.text(), b.position()), ("one", (0, 3)));
+        b.delete_line();
+        assert_eq!(b.text(), "");
+        b.delete_line();
+        assert_eq!(b.text(), "");
+        let mut b = buf("a\nb");
+        b.up();
+        b.delete_line();
+        assert_eq!(b.text(), "b");
+    }
+
+    #[test]
+    fn restores_an_earlier_state() {
+        let mut b = buf("héllo");
+        b.restore("select", 3);
+        assert_eq!((b.text(), b.cursor()), ("select", 3));
+        b.restore("é", 1);
+        assert_eq!(b.cursor(), 0);
     }
 
     #[test]

@@ -157,6 +157,8 @@ pub struct Session {
     prompter: Box<dyn Prompter>,
     /// Shows how far an `\\import` is.
     progress: Box<dyn Progress>,
+    /// The rows behind the `Text` and `Page` outputs of the last statement, in order.
+    sets: Vec<ResultSet>,
     /// Rows per page; `0` means no limit. Applied in the interactive shell
     /// only, so scripts and exports always get every row.
     row_limit: u64,
@@ -202,6 +204,7 @@ impl Session {
             safeguard: None,
             prompter: Box::new(safeguard::Deny),
             progress: Box::new(import::Silent),
+            sets: Vec::new(),
             row_limit: 0,
             settings_file: None,
         }
@@ -266,6 +269,11 @@ impl Session {
 
     pub fn set_prompter(&mut self, prompter: Box<dyn Prompter>) {
         self.prompter = prompter;
+    }
+
+    /// The rows behind the last outputs, for a shell that shows them itself.
+    pub fn take_sets(&mut self) -> Vec<ResultSet> {
+        std::mem::take(&mut self.sets)
     }
 
     pub fn set_progress(&mut self, progress: Box<dyn Progress>) {
@@ -373,6 +381,7 @@ impl Session {
         page.offset = offset;
         page.rows = rs.rows.len() as u64;
         page.text = render_to_string_with(rs, page.format, self.colors);
+        self.sets = vec![rs.clone()];
         Ok(())
     }
 
@@ -526,6 +535,7 @@ impl Session {
 
     /// Runs one complete input and returns what to print, in order.
     pub fn handle(&mut self, input: &str) -> Vec<Output> {
+        self.sets.clear();
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Vec::new();
@@ -575,6 +585,7 @@ impl Session {
                                     self.format
                                 };
                                 let text = render_to_string_with(rs, fmt, self.colors);
+                                self.sets.push(rs.clone());
                                 if !paged {
                                     outputs.push(Output::Text(text));
                                 } else {

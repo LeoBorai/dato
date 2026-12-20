@@ -185,26 +185,42 @@ MySQL and PostgreSQL would commit it.
 
 ## Key bindings
 
-| Key | Action |
-|---|---|
-| Enter | Submit when the statement ends with `;`, otherwise add a line |
-| Alt-Enter | Submit regardless |
-| Tab | Complete keywords, schemas, tables, columns and commands |
-| Ctrl-O, or end the input with `\e` | Edit in `$VISUAL` / `$EDITOR` (default `vi`) |
-| Ctrl-C | Cancel a running query; otherwise ask to close and disconnect (Enter), press again to force quit |
-| Ctrl-X | Clear the query |
-| Ctrl-J | Add a line |
-| Up / Down | Move between lines; on the first or last line, browse earlier queries |
-| Ctrl-D | Exit |
-| PageUp / PageDown, mouse wheel | Scroll the results |
-| Esc | Focus the results (`i`, `q` or Esc go back to the query) |
-| F2, Ctrl-F | Query panel full screen, and back |
+The shell has three numbered panels: **[1]** the command/query editor, **[2]** the results and
+**[3]** the logs of the statements run. Alt+1, Alt+2 and Alt+3 focus them from anywhere (plain
+`1`, `2`, `3` from the results or the logs), and clicking a panel does too.
 
-The interactive shell is a full-screen app with two panels: the command/query panel on top (30% of
-the height) and the result of the statement on the bottom (70%). Running a statement focuses the results, which then take 80%; Esc, `i` or `q` bring the query panel back to 30%. The query stays in
+| Key (editor) | Action |
+|---|---|
+| Enter | New line, keeping the indentation (accepts a suggestion when the list is open) |
+| Alt+Enter, F5, Ctrl+Enter | Run the statement (Ctrl+Enter needs a terminal with the kitty keyboard protocol) |
+| Ctrl+Up / Ctrl+Down (or Alt+Up / Alt+Down) | Earlier / later statements from the history |
+| Tab | Complete keywords, schemas, tables, columns and commands |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl-J | New line (same as Enter) |
+| Ctrl-O, or end the input with `\e` | Edit in `$VISUAL` / `$EDITOR` (default `vi`) |
+| F2, Ctrl-F | Panel 1 full screen, and back |
+| Ctrl-X | Clear the query |
+| Ctrl-C | Cancel a running query; otherwise ask to close and disconnect (Enter), press again to force quit |
+| Ctrl-D | Delete the current line |
+| PageUp / PageDown, mouse wheel | Scroll the results |
+| Esc | Focus the results |
+
+The logs panel (3) sits beside the editor, taking 30% of its row, and lists the statements run in
+this session, newest first, as `YYYY-MM-DD HH:MM │ statement`. Up/Down choose one and Enter loads it
+into the editor.
+
+The interactive shell is a full-screen app with two panels: the command/query panel and the logs on top (30% of
+the height) and the result of the statement on the bottom (70%). Running a statement focuses the results, which then take 80%; `1`, `Esc`, `i` or `q` bring the editor back to 30%. The query stays in
 its panel after it runs, so you can edit it and run it again; Ctrl-X clears it. F2 (or
 Ctrl-F) turns the query panel into a full-screen modal, and running a statement closes it.
-Tables are wrapped to the width of the panel. With the results focused (Esc), arrows or
+Tables scroll sideways when wider than the panel, and `w` wraps them to its width. They are compact (no frame around them and no lines between rows) and
+the header stays in place while the rows scroll. Column types are printed under the names in muted italics. With the results focused and the
+default table format, Up/Down highlight a row (clicking a row does the same; the mouse is not
+tracked otherwise, and the wheel scrolls); `c` or `y` copies that row as JSON, and so does Cmd+C
+in terminals that report it (kitty, WezTerm, Ghostty, iTerm2 with CSI u). `C` copies every row,
+through the terminal's clipboard support (OSC 52) and the system clipboard tool when one is
+installed. Ctrl+Left / Ctrl+Right turn the pages of a limited result; one request runs at a time,
+and keys typed while a page loads are dropped. With the results focused (Esc), arrows or
 `h`/`j`/`k`/`l` scroll, `g`/`G` jump to the top or bottom, `w` switches wrapping off and
 on, and `[` / `]` show the previous or next result. `\last [n]` shows the n-th newest
 table. Suggestions open next to the cursor. Both panels
@@ -215,7 +231,7 @@ are laid out again when the terminal is resized.
 In the interactive shell, a `SELECT` (or read-only `WITH`) query without a `LIMIT`
 is read one page at a time: dato appends `LIMIT 200` and counts the total rows with
 a second `COUNT(*)` query. The status line shows `showing 200 out of 123,456 rows`,
-and Alt+Right / Alt+Left (with the results focused) move to the next or previous page. Each
+and Ctrl+Right / Ctrl+Left (with the results focused) move to the next or previous page. Each
 page runs the query again; add an `ORDER BY` to keep pages stable.
 
 Queries with their own `LIMIT`, `OFFSET`, `FETCH`, `FOR ...` or `INTO` are sent

@@ -24,6 +24,16 @@ fn to_json(v: &Value, meta: Option<&ColumnMeta>) -> Json {
     }
 }
 
+/// Row `i` of `rs` as a pretty-printed JSON object; `JSON` columns are nested.
+pub fn row_to_string(rs: &ResultSet, i: usize) -> Option<String> {
+    let row = rs.rows.get(i)?;
+    let mut m = Map::new();
+    for (c, (name, v)) in rs.columns.iter().zip(row).enumerate() {
+        m.insert(name.clone(), to_json(v, meta_of(rs, c)));
+    }
+    serde_json::to_string_pretty(&Json::Object(m)).ok()
+}
+
 /// Paints pretty-printed JSON: keys, strings, numbers, booleans and nulls.
 /// Expects valid JSON, as written by `serde_json`.
 fn highlight(json: &str, out: &mut dyn Write) -> io::Result<()> {

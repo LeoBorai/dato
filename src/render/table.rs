@@ -77,12 +77,36 @@ fn value_style(v: &Value, meta: Option<&ColumnMeta>) -> Option<Style> {
 /// values are colored by kind (key orange, boolean yellow, number magenta,
 /// NULL dim italic); text stays neutral.
 pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Result<()> {
+    ascii(rs, colors, false, out)
+}
+
+/// The default table with each column's type on a line of its own below the
+/// name, in muted italics.
+pub fn render_stacked(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Result<()> {
+    ascii(rs, colors, true, out)
+}
+
+fn ascii(rs: &ResultSet, colors: bool, stacked: bool, out: &mut dyn Write) -> io::Result<()> {
     let meta = |i: usize| rs.meta.get(i).filter(|_| rs.meta.len() == rs.columns.len());
     let header: Vec<(String, Option<String>)> = rs
         .columns
         .iter()
         .enumerate()
-        .map(|(i, c)| header_parts(c, meta(i)))
+        .map(|(i, c)| {
+            let (name, ty) = header_parts(c, meta(i));
+            // Stacked, the type stands alone: no space or parentheses.
+            let ty = ty.map(|t| {
+                if stacked {
+                    t.trim()
+                        .trim_start_matches('(')
+                        .trim_end_matches(')')
+                        .to_string()
+                } else {
+                    t
+                }
+            });
+            (name, ty)
+        })
         .collect();
     let rows: Vec<Vec<(String, Option<Style>, bool)>> = rs
         .rows
@@ -101,7 +125,9 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
         })
         .collect();
     let head_w = |h: &(String, Option<String>)| {
-        UnicodeWidthStr::width(h.0.as_str()) + h.1.as_deref().map_or(0, UnicodeWidthStr::width)
+        let name = UnicodeWidthStr::width(h.0.as_str());
+        let ty = h.1.as_deref().map_or(0, UnicodeWidthStr::width);
+        if stacked { name.max(ty) } else { name + ty }
     };
     let mut widths: Vec<usize> = header.iter().map(head_w).collect();
     for row in &rows {
@@ -126,6 +152,34 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
     let bottom = rule("─", "└", "┴", "┘");
 
     write!(out, "{top}")?;
+    if stacked {
+        let line = |second: bool| -> Vec<String> {
+            header
+                .iter()
+                .zip(&widths)
+                .map(|(h, w)| {
+                    let (text, style) = if second {
+                        (
+                            h.1.as_deref().unwrap_or(""),
+                            Style::new().italic().fg(Color::DarkGray),
+                        )
+                    } else {
+                        (h.0.as_str(), Style::new().bold().fg(Color::LightBlue))
+                    };
+                    let gap = " ".repeat(w.saturating_sub(UnicodeWidthStr::width(text)));
+                    format!("{}{gap}", paint(text, colors.then_some(style)))
+                })
+                .collect()
+        };
+        writeln!(out, "│ {} │", line(false).join(" │ "))?;
+        if header.iter().any(|h| h.1.is_some()) {
+            writeln!(out, "│ {} │", line(true).join(" │ "))?;
+        }
+        if rows.is_empty() {
+            return write!(out, "{bottom}");
+        }
+        write!(out, "{head_rule}")?;
+    }
     let cells: Vec<String> = header
         .iter()
         .zip(&widths)
@@ -144,11 +198,13 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
             )
         })
         .collect();
-    writeln!(out, "│ {} │", cells.join(" │ "))?;
-    if rows.is_empty() {
-        return write!(out, "{bottom}");
+    if !stacked {
+        writeln!(out, "│ {} │", cells.join(" │ "))?;
+        if rows.is_empty() {
+            return write!(out, "{bottom}");
+        }
+        write!(out, "{head_rule}")?;
     }
-    write!(out, "{head_rule}")?;
     for (n, row) in rows.iter().enumerate() {
         if n > 0 {
             write!(out, "{row_rule}")?;
