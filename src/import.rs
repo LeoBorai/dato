@@ -4,7 +4,7 @@
 //! CSV, JSON and Parquet files hold one table each. It is created when missing and
 //! appended to otherwise. SQL dumps are run statement by statement.
 
-mod data;
+pub(crate) mod data;
 mod dump;
 mod parquet;
 
@@ -58,7 +58,7 @@ pub enum ImportError {
 pub trait Progress {
     /// The file is being read; how long that takes is not known.
     fn reading(&mut self) {}
-    /// `done` of `total` `unit`s (rows or statements) have been sent.
+    /// `done` of `total` `unit`s (rows, statements or tables) are done.
     fn advance(&mut self, _done: usize, _total: usize, _unit: &str) {}
     /// Removes whatever is shown, before anything else is printed.
     fn clear(&mut self) {}
@@ -106,7 +106,7 @@ impl Cancel {
         })
     }
 
-    fn check(&self) -> Result<(), ImportError> {
+    pub(crate) fn check(&self) -> Result<(), ImportError> {
         if self.requested.load(Ordering::SeqCst) {
             return Err(ClientError::Interrupted {
                 partial: Vec::new(),
