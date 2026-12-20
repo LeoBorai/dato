@@ -670,15 +670,13 @@ name = "dato"
 version = "0.0.21"
 dependencies = [
  "assert_cmd",
- "bson",
  "chrono",
  "clap",
  "crossterm",
- "csv",
  "ctrlc",
+ "dato-file",
  "dirs",
  "mysql",
- "nom",
  "nu-ansi-term",
  "parquet",
  "postgres",
@@ -694,6 +692,19 @@ dependencies = [
  "tokio-postgres-rustls",
  "unicode-width",
  "ureq",
+]
+
+[[package]]
+name = "dato-file"
+version = "0.0.1"
+dependencies = [
+ "bson",
+ "csv",
+ "nom",
+ "parquet",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

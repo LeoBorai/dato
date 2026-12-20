@@ -1,0 +1,22 @@
+[package]
+name = "dato-file"
+version = "0.0.1"
+edition.workspace = true
+description = "SQL over static files: a query engine for JSON, BSON, CSV and Parquet"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["sql", "csv", "json", "parquet", "query"]
+categories = ["database", "parser-implementations"]
+
+[dependencies]
+bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0", "serde_json-1", "serde"] }
+csv = "1.4.0"
+nom = "8"
+parquet.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
