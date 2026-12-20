@@ -223,6 +223,10 @@ pub fn form_values(opts: &ConnectOptions) -> FieldValues {
             out.push(("file", text(path)));
             None
         }
+        ConnectOptions::File(o) => {
+            out.push(("path", o.paths.first().cloned().unwrap_or_default()));
+            None
+        }
         ConnectOptions::MySql(o) => {
             out.extend([
                 ("host", o.host.clone()),
@@ -272,6 +276,11 @@ impl ConnectForm for Server {
                 path: true,
                 ..Field::text("file", "Database file", "")
             }],
+            Server::File => vec![Field {
+                placeholder: "data.csv or a directory",
+                path: true,
+                ..Field::text("path", "File or directory", "")
+            }],
             Server::MySql => [
                 Field::text("host", "Host", "localhost"),
                 Field::text("port", "Port", "3306"),
@@ -298,6 +307,13 @@ impl ConnectForm for Server {
     fn build(&self, v: &FieldValues) -> Result<ConnectOptions, FieldError> {
         match self {
             Server::Sqlite => Ok(ConnectOptions::sqlite(v.optional("file").as_deref())),
+            Server::File => match v.optional("path") {
+                Some(p) => Ok(ConnectOptions::file([p.as_str()])),
+                None => Err(FieldError {
+                    key: "path",
+                    message: "a file or directory is required".into(),
+                }),
+            },
             Server::MySql => {
                 let port = v.get("port").trim();
                 let port = port.parse::<u16>().map_err(|_| FieldError {

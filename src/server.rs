@@ -12,11 +12,18 @@ pub enum Server {
     Sqlite,
     MySql,
     PostgreSql,
+    /// Static files (JSON, BSON, CSV) queried by the built-in file engine.
+    File,
 }
 
 impl Server {
     /// Every supported server, in the order they are offered to the user.
-    pub const ALL: &'static [Server] = &[Server::Sqlite, Server::MySql, Server::PostgreSql];
+    pub const ALL: &'static [Server] = &[
+        Server::Sqlite,
+        Server::MySql,
+        Server::PostgreSql,
+        Server::File,
+    ];
 
     /// Name used by CLI subcommands, `\connect` and the connect wizard.
     pub fn name(self) -> &'static str {
@@ -24,6 +31,7 @@ impl Server {
             Server::Sqlite => "sqlite",
             Server::MySql => "mysql",
             Server::PostgreSql => "psql",
+            Server::File => "file",
         }
     }
 
@@ -64,7 +72,8 @@ mod tests {
         assert_eq!(Server::parse("SQLite"), Some(Server::Sqlite));
         assert_eq!(Server::parse("psql"), Some(Server::PostgreSql));
         assert_eq!(Server::parse("PSQL"), Some(Server::PostgreSql));
+        assert_eq!(Server::parse("File"), Some(Server::File));
         assert_eq!(Server::parse("postgres"), None);
-        assert_eq!(Server::names(), "sqlite, mysql, psql");
+        assert_eq!(Server::names(), "sqlite, mysql, psql, file");
     }
 }

@@ -7,7 +7,7 @@ pub mod cmd;
 
 use clap::{Parser, Subcommand};
 
-use self::cmd::{MySql, PostgreSql, ServerCmd, Sqlite, ask_password};
+use self::cmd::{File, MySql, PostgreSql, ServerCmd, Sqlite, ask_password};
 use crate::client::ConnectOptions;
 use crate::render::Format;
 use crate::sql::is_complete;
@@ -46,6 +46,7 @@ pub enum Command {
     Sqlite(Sqlite),
     Mysql(MySql),
     Psql(PostgreSql),
+    File(File),
 }
 
 /// Where to connect at startup: `Ok(None)` means start disconnected.
@@ -54,6 +55,7 @@ pub fn startup_options(args: &Args) -> Result<Option<ConnectOptions>, String> {
         (Some(Command::Sqlite(a)), _) => Ok(Some(a.options())),
         (Some(Command::Mysql(a)), _) => Ok(Some(a.options())),
         (Some(Command::Psql(a)), _) => Ok(Some(a.options())),
+        (Some(Command::File(a)), _) => Ok(Some(a.options())),
         (None, Some(t)) if t.contains("://") => Err(format!(
             "URL targets are not supported: {t}; use `dato psql -h HOST -U USER -W -d NAME`, \
              `dato mysql -h HOST -u USER -p NAME` or `dato sqlite FILE`"

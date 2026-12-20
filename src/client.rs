@@ -6,6 +6,7 @@
 //! submodule that opens it.
 
 pub mod export;
+pub mod file;
 pub mod mysql;
 pub mod psql;
 pub mod sqlite;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use crate::server::Server;
 
 pub use export::{Export, ReadOnlyClient};
+pub use file::FileOptions;
 pub use mysql::MySqlOptions;
 pub use psql::PsqlOptions;
 pub use value::{
@@ -135,6 +137,8 @@ pub enum ConnectOptions {
     },
     MySql(MySqlOptions),
     Psql(PsqlOptions),
+    /// Static files queried by the file engine.
+    File(FileOptions),
 }
 
 impl ConnectOptions {
@@ -143,6 +147,7 @@ impl ConnectOptions {
             ConnectOptions::Sqlite { .. } => Server::Sqlite,
             ConnectOptions::MySql(_) => Server::MySql,
             ConnectOptions::Psql(_) => Server::PostgreSql,
+            ConnectOptions::File(_) => Server::File,
         }
     }
 
@@ -150,7 +155,7 @@ impl ConnectOptions {
     /// that is not set yet.
     pub fn needs_password(&self) -> Option<&'static str> {
         match self {
-            ConnectOptions::Sqlite { .. } => None,
+            ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => None,
             ConnectOptions::MySql(o) => {
                 (o.vault.is_none() && o.password_required && o.password.is_none())
                     .then_some("Enter password: ")
@@ -165,7 +170,7 @@ impl ConnectOptions {
     /// Stores the password asked for after [`Self::needs_password`].
     pub fn set_password(&mut self, password: String) {
         match self {
-            ConnectOptions::Sqlite { .. } => {}
+            ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => {}
             ConnectOptions::MySql(o) => o.password = Some(password),
             ConnectOptions::Psql(o) => o.password = Some(password),
         }
@@ -178,6 +183,16 @@ impl ConnectOptions {
             Some(p) => Some(crate::paths::expand_tilde(p).to_string_lossy().into_owned()),
         };
         ConnectOptions::Sqlite { path }
+    }
+
+    /// File options for CLI path arguments, with `~` expanded.
+    pub fn file<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+        ConnectOptions::File(FileOptions {
+            paths: paths
+                .into_iter()
+                .map(|p| crate::paths::expand_tilde(p).to_string_lossy().into_owned())
+                .collect(),
+        })
     }
 }
 
@@ -196,6 +211,7 @@ impl Connector for Server {
             }
             (Server::MySql, ConnectOptions::MySql(o)) => mysql::open(o),
             (Server::PostgreSql, ConnectOptions::Psql(o)) => psql::open(o),
+            (Server::File, ConnectOptions::File(o)) => Ok(Box::new(file::FileClient::open(o)?)),
             (s, o) => Err(ClientError::Open(format!(
                 "{} options cannot open a {s} connection",
                 o.server()
@@ -208,7 +224,7 @@ impl Connector for Server {
 /// password read from Vault; otherwise `opts` unchanged.
 fn with_vault_credentials(opts: &ConnectOptions) -> Result<Cow<'_, ConnectOptions>, ClientError> {
     let vault = match opts {
-        ConnectOptions::Sqlite { .. } => None,
+        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => None,
         ConnectOptions::MySql(o) => o.vault.as_ref(),
         ConnectOptions::Psql(o) => o.vault.as_ref(),
     };
@@ -220,7 +236,9 @@ fn with_vault_credentials(opts: &ConnectOptions) -> Result<Cow<'_, ConnectOption
         .map_err(|e| ClientError::Open(e.to_string()))?;
     let mut opts = opts.clone();
     let (user, password) = match &mut opts {
-        ConnectOptions::Sqlite { .. } => unreachable!("SQLite has no Vault settings"),
+        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => {
+            unreachable!("only MySQL and PostgreSQL have Vault settings")
+        }
         ConnectOptions::MySql(o) => (&mut o.user, &mut o.password),
         ConnectOptions::Psql(o) => (&mut o.user, &mut o.password),
     };

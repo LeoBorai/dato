@@ -166,7 +166,7 @@ impl ConnectWizard {
 
 fn stored_password(opts: &ConnectOptions) -> Option<&str> {
     match opts {
-        ConnectOptions::Sqlite { .. } => None,
+        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => None,
         ConnectOptions::MySql(o) => o.password.as_deref(),
         ConnectOptions::Psql(o) => o.password.as_deref(),
     }
@@ -189,6 +189,12 @@ fn keep_unedited(new: &mut ConnectOptions, old: &ConnectOptions) {
                 n.password = o.password.clone();
                 n.password_required = o.password_required;
             }
+        }
+        // The form shows the first path only: keep the others when it is unchanged.
+        (ConnectOptions::File(n), ConnectOptions::File(o))
+            if n.paths.len() == 1 && o.paths.first() == n.paths.first() =>
+        {
+            n.paths = o.paths.clone();
         }
         _ => {}
     }

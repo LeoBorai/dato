@@ -3,6 +3,7 @@
 //! The shared layer (this module) defines [`LexRules`] and the [`Dialect`]
 //! trait; each server has its own submodule with its rules and keyword list.
 
+pub mod file;
 pub mod mysql;
 pub mod psql;
 pub mod sqlite;
@@ -72,6 +73,7 @@ fn first_word(stmt: &str) -> String {
 impl Dialect for Server {
     fn lex_rules(&self) -> LexRules {
         match self {
+            Server::File => file::RULES,
             Server::Sqlite => sqlite::RULES,
             Server::MySql => mysql::RULES,
             Server::PostgreSql => psql::RULES,
@@ -80,6 +82,7 @@ impl Dialect for Server {
 
     fn keywords(&self) -> &'static [&'static str] {
         match self {
+            Server::File => file::KEYWORDS,
             Server::Sqlite => sqlite::KEYWORDS,
             Server::MySql => mysql::KEYWORDS,
             Server::PostgreSql => psql::KEYWORDS,
@@ -88,6 +91,7 @@ impl Dialect for Server {
 
     fn changes_schema(&self, stmt: &str) -> bool {
         let words = match self {
+            Server::File => file::SCHEMA_CHANGES,
             Server::Sqlite => sqlite::SCHEMA_CHANGES,
             Server::MySql => mysql::SCHEMA_CHANGES,
             Server::PostgreSql => psql::SCHEMA_CHANGES,
@@ -97,7 +101,7 @@ impl Dialect for Server {
 
     fn qualifier(&self) -> Qualifier {
         match self {
-            Server::Sqlite => Qualifier::None,
+            Server::File | Server::Sqlite => Qualifier::None,
             Server::MySql => Qualifier::Database,
             Server::PostgreSql => Qualifier::Schema,
         }

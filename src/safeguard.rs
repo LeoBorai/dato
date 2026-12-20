@@ -80,7 +80,7 @@ impl Prompter for Deny {
 /// authentication method (Vault, SQLite, no password).
 fn auth_password(opts: &ConnectOptions) -> Option<&str> {
     let (password, vault) = match opts {
-        ConnectOptions::Sqlite { .. } => return None,
+        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => return None,
         ConnectOptions::MySql(o) => (&o.password, &o.vault),
         ConnectOptions::Psql(o) => (&o.password, &o.vault),
     };

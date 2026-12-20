@@ -35,6 +35,7 @@ pub fn server_color(server: Server) -> Color {
         Server::PostgreSql => Color::Cyan,
         Server::MySql => Color::Yellow,
         Server::Sqlite => Color::Purple,
+        Server::File => Color::Green,
     }
 }
 
@@ -55,6 +56,7 @@ pub fn server_title(server: Server) -> &'static str {
         Server::PostgreSql => "PostgreSQL",
         Server::MySql => "MySQL",
         Server::Sqlite => "SQLite",
+        Server::File => "Files",
     }
 }
 

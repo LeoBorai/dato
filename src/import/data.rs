@@ -48,7 +48,7 @@ pub(crate) enum ColumnType {
 impl ColumnType {
     /// The type to declare on `server`.
     fn sql(self, server: Server) -> String {
-        use Server::{MySql, PostgreSql, Sqlite};
+        use Server::{File, MySql, PostgreSql, Sqlite};
         let name = match (self, server) {
             (ColumnType::Integer, _) => "BIGINT",
             (ColumnType::Real, _) => "DOUBLE PRECISION",
@@ -72,7 +72,7 @@ impl ColumnType {
             (ColumnType::Timestamp { .. }, MySql) => "DATETIME(6)",
             (ColumnType::Timestamp { utc: true }, PostgreSql) => "TIMESTAMPTZ",
             (ColumnType::Timestamp { .. }, _) => "TIMESTAMP",
-            (ColumnType::Binary, Sqlite) => "BLOB",
+            (ColumnType::Binary, Sqlite | File) => "BLOB",
             (ColumnType::Binary, MySql) => "LONGBLOB",
             (ColumnType::Binary, PostgreSql) => "BYTEA",
         };
@@ -319,7 +319,9 @@ pub(super) fn parse_json(text: &str) -> Result<Data, String> {
 pub(crate) fn quote_ident(server: Server, name: &str) -> String {
     match server {
         Server::MySql => format!("`{}`", name.replace('`', "``")),
-        Server::Sqlite | Server::PostgreSql => format!("\"{}\"", name.replace('"', "\"\"")),
+        Server::Sqlite | Server::PostgreSql | Server::File => {
+            format!("\"{}\"", name.replace('"', "\"\""))
+        }
     }
 }
 
@@ -331,7 +333,7 @@ fn quote_text(server: Server, text: &str) -> String {
         return plain();
     }
     match server {
-        Server::Sqlite => plain(),
+        Server::Sqlite | Server::File => plain(),
         Server::PostgreSql => {
             format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
         }
@@ -363,7 +365,7 @@ pub(crate) fn literal(server: Server, column: ColumnType, cell: &Cell) -> String
             let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
             match server {
                 Server::PostgreSql => format!("decode('{hex}', 'hex')"),
-                Server::Sqlite | Server::MySql => format!("X'{hex}'"),
+                Server::Sqlite | Server::MySql | Server::File => format!("X'{hex}'"),
             }
         }
     }

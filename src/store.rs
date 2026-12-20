@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::vault::{SecretType, VaultConfig};
 use crate::client::psql::SslMode;
-use crate::client::{ConnectOptions, MySqlOptions, PsqlOptions};
+use crate::client::{ConnectOptions, FileOptions, MySqlOptions, PsqlOptions};
 use crate::safeguard::Safeguard;
 use crate::server::Server;
 
@@ -80,6 +80,7 @@ impl SavedConnection {
             ConnectOptions::Sqlite { path } => path
                 .as_deref()
                 .map_or_else(|| ":memory:".into(), crate::paths::collapse_home),
+            ConnectOptions::File(o) => files_summary(&o.paths),
             ConnectOptions::MySql(o) => {
                 format!(
                     "{}@{}:{}",
@@ -102,7 +103,7 @@ impl SavedConnection {
     /// What it opens: the database's name, or the file for SQLite.
     pub fn database(&self) -> String {
         match &self.opts {
-            ConnectOptions::Sqlite { .. } => self.detail(),
+            ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => self.detail(),
             ConnectOptions::MySql(o) => o.database.clone().unwrap_or_else(|| "(default)".into()),
             ConnectOptions::Psql(o) => o.dbname.clone().unwrap_or_else(|| "(default)".into()),
         }
@@ -112,7 +113,7 @@ impl SavedConnection {
     /// to 128 characters. `None` for SQLite, which opens a file.
     pub fn endpoint(&self) -> Option<(String, String)> {
         let (host, port, user, vault) = match &self.opts {
-            ConnectOptions::Sqlite { .. } => return None,
+            ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => return None,
             ConnectOptions::MySql(o) => (&o.host, o.port, &o.user, o.vault.as_ref()),
             ConnectOptions::Psql(o) => (&o.host, o.port, &o.user, o.vault.as_ref()),
         };
@@ -141,6 +142,9 @@ impl SavedConnection {
         match &self.opts {
             ConnectOptions::Sqlite { path } => {
                 m.insert("path".into(), json!(path));
+            }
+            ConnectOptions::File(o) => {
+                m.insert("paths".into(), json!(o.paths));
             }
             ConnectOptions::MySql(o) => {
                 m.insert("host".into(), json!(o.host));
@@ -178,6 +182,17 @@ impl SavedConnection {
         };
         let opts = match Server::parse(&text("server")?)? {
             Server::Sqlite => ConnectOptions::Sqlite { path: text("path") },
+            Server::File => ConnectOptions::File(FileOptions {
+                paths: v
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|p| p.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }),
             Server::MySql => {
                 let d = MySqlOptions::default();
                 ConnectOptions::MySql(MySqlOptions {
@@ -258,6 +273,15 @@ fn vault_from_json(v: Option<&Value>) -> Option<VaultConfig> {
     })
 }
 
+/// The files of a connection: the path itself, or the first one and a count.
+fn files_summary(paths: &[String]) -> String {
+    match paths {
+        [] => "(no files)".into(),
+        [one] => crate::paths::collapse_home(one),
+        [first, rest @ ..] => format!("{} +{}", crate::paths::collapse_home(first), rest.len()),
+    }
+}
+
 /// The user shown for a connection: `vault` when Vault provides it.
 fn shown_user<'a>(user: &'a str, vault: Option<&VaultConfig>) -> &'a str {
     if user.is_empty() && vault.is_some() {
@@ -274,6 +298,11 @@ pub fn default_name(opts: &ConnectOptions) -> String {
             .as_deref()
             .and_then(|p| std::path::Path::new(p).file_name())
             .map_or_else(|| "memory".into(), |f| f.to_string_lossy().into_owned()),
+        ConnectOptions::File(o) => o
+            .paths
+            .first()
+            .and_then(|p| std::path::Path::new(p).file_stem())
+            .map_or_else(|| "files".into(), |f| f.to_string_lossy().into_owned()),
         ConnectOptions::MySql(o) => o.database.clone().unwrap_or_else(|| o.host.clone()),
         ConnectOptions::Psql(o) => o.dbname.clone().unwrap_or_else(|| o.host.clone()),
     }
@@ -297,6 +326,7 @@ pub fn prompt_detail(opts: &ConnectOptions) -> String {
                 _ => p.clone(),
             }
         }
+        ConnectOptions::File(o) => files_summary(&o.paths),
         ConnectOptions::MySql(o) => {
             format!(
                 "{}@{}:{}",
@@ -321,7 +351,7 @@ pub fn prompt_detail(opts: &ConnectOptions) -> String {
 fn sanitize(opts: &ConnectOptions, keep_password: bool) -> ConnectOptions {
     let mut opts = opts.clone();
     let (password, required) = match &mut opts {
-        ConnectOptions::Sqlite { .. } => return opts,
+        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => return opts,
         ConnectOptions::MySql(o) => (&mut o.password, &mut o.password_required),
         ConnectOptions::Psql(o) => (&mut o.password, &mut o.password_required),
     };

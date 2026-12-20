@@ -17,6 +17,7 @@
 
 use clap::Parser;
 
+pub use file::File;
 pub use mysql::MySql;
 pub use psql::PostgreSql;
 pub use sqlite::Sqlite;
@@ -24,6 +25,7 @@ pub use sqlite::Sqlite;
 use crate::client::ConnectOptions;
 use crate::server::Server;
 
+pub mod file;
 pub mod mysql;
 pub mod psql;
 pub mod sqlite;
@@ -46,6 +48,7 @@ impl Server {
             Server::Sqlite => Sqlite::try_parse_from(argv).map(|a| a.options()),
             Server::MySql => MySql::try_parse_from(argv).map(|a| a.options()),
             Server::PostgreSql => PostgreSql::try_parse_from(argv).map(|a| a.options()),
+            Server::File => File::try_parse_from(argv).map(|a| a.options()),
         }
     }
 }
@@ -76,6 +79,17 @@ mod tests {
             Server::Sqlite.parse_args(&[]).unwrap(),
             ConnectOptions::sqlite(None)
         );
+    }
+
+    #[test]
+    fn file_args() {
+        assert_eq!(
+            Server::File
+                .parse_args(&split_words("a.csv 'b c.json'").unwrap())
+                .unwrap(),
+            ConnectOptions::file(["a.csv", "b c.json"])
+        );
+        assert!(Server::File.parse_args(&[]).is_err());
     }
 
     #[test]
