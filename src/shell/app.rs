@@ -438,13 +438,16 @@ impl App {
             match entry {
                 Entry::Text(t) => built.plain(ansi::parse(t)),
                 Entry::Table { text, page, set } => {
+                    // Asked of the table as rendered: wrapped, a header can take more
+                    // lines than `is_boxed_table` looks at.
+                    let boxed = is_boxed_table(text);
                     let text = if self.wrapped {
                         wrap_table(text, width).unwrap_or_else(|| text.clone())
                     } else {
                         text.clone()
                     };
                     let lines = ansi::parse(&text);
-                    if set.is_some() && built.sticky.is_empty() && is_boxed_table(&text) {
+                    if set.is_some() && built.sticky.is_empty() && boxed {
                         built.table(lines);
                     } else {
                         built.plain(lines);
