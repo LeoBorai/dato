@@ -378,6 +378,7 @@ impl Client for MySqlClient {
                 overriding: false,
             });
         }
+        // Saved in the loading session, which may not have the checks on.
         plan.before
             .push("SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0".into());
         if table.is_none() {
