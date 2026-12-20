@@ -5,10 +5,13 @@ use std::io::{self, Write};
 use nu_ansi_term::{Color, Style};
 use serde_json::{Map, Number, Value as Json};
 
-use super::hex;
-use crate::client::{ResultSet, Value};
+use super::{hex, json_of, meta_of};
+use crate::client::{ColumnMeta, ResultSet, Value};
 
-fn to_json(v: &Value) -> Json {
+fn to_json(v: &Value, meta: Option<&ColumnMeta>) -> Json {
+    if let Some(doc) = json_of(v, meta) {
+        return doc;
+    }
     match v {
         Value::Null => Json::Null,
         Value::Integer(i) => Json::from(*i),
@@ -80,8 +83,8 @@ pub fn render(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Result<(
         .iter()
         .map(|row| {
             let mut m = Map::new();
-            for (c, v) in rs.columns.iter().zip(row) {
-                m.insert(c.clone(), to_json(v));
+            for (i, (c, v)) in rs.columns.iter().zip(row).enumerate() {
+                m.insert(c.clone(), to_json(v, meta_of(rs, i)));
             }
             Json::Object(m)
         })
@@ -170,5 +173,32 @@ mod tests {
     fn json_empty() {
         let r = ResultSet::new(&["a"]);
         assert_eq!(render_to_string(&r, Format::Json), "[]\n");
+    }
+
+    #[test]
+    fn json_columns_are_embedded() {
+        use crate::client::ColumnMeta;
+        let r = ResultSet {
+            columns: vec!["doc".into(), "bad".into()],
+            rows: vec![vec![
+                Value::Text("{\"a\": [1, 2]}".into()),
+                Value::Text("{oops".into()),
+            ]],
+            meta: vec![
+                ColumnMeta {
+                    json: true,
+                    ..Default::default()
+                },
+                ColumnMeta {
+                    json: true,
+                    ..Default::default()
+                },
+            ],
+        };
+        let s = render_to_string(&r, Format::Json);
+        assert!(s.contains("\"doc\": {"), "{s}");
+        assert!(s.contains("\"bad\": \"{oops\""), "{s}");
+        let table = render_to_string(&r, Format::Ascii);
+        assert!(table.contains("{\"a\":[1,2]}"), "{table}");
     }
 }

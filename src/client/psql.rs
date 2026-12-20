@@ -213,6 +213,7 @@ impl PsqlClient {
                     type_name: Some(ty.name().to_string()),
                     primary_key,
                     boolean: *ty == Type::BOOL,
+                    json: *ty == Type::JSON || *ty == Type::JSONB,
                 }
             })
             .collect()

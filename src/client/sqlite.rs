@@ -136,10 +136,14 @@ impl SqliteClient {
                 let boolean = type_name
                     .as_deref()
                     .is_some_and(|t| t == "boolean" || t == "bool");
+                let json = type_name
+                    .as_deref()
+                    .is_some_and(|t| t == "json" || t == "jsonb");
                 ColumnMeta {
                     type_name,
                     primary_key,
                     boolean,
+                    json,
                 }
             })
             .collect()

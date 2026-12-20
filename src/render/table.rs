@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use nu_ansi_term::{Color, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{Format, display};
+use super::{Format, cell};
 use crate::client::{ColumnMeta, ResultSet, Value};
 
 struct Cell {
@@ -90,7 +90,13 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
         .map(|r| {
             r.iter()
                 .enumerate()
-                .map(|(i, v)| (clean(&display(v)), value_style(v, meta(i)), v.is_numeric()))
+                .map(|(i, v)| {
+                    (
+                        clean(&cell(rs, i, v)),
+                        value_style(v, meta(i)),
+                        v.is_numeric(),
+                    )
+                })
                 .collect()
         })
         .collect();
@@ -181,8 +187,9 @@ pub fn render(rs: &ResultSet, format: Format, out: &mut dyn Write) -> io::Result
         .iter()
         .map(|r| {
             r.iter()
-                .map(|v| {
-                    let t = clean(&display(v));
+                .enumerate()
+                .map(|(i, v)| {
+                    let t = clean(&cell(rs, i, v));
                     Cell {
                         text: if markdown { t.replace('|', "\\|") } else { t },
                         right: v.is_numeric(),
@@ -407,6 +414,7 @@ mod tests {
             type_name: Some(t.into()),
             primary_key: pk,
             boolean,
+            json: false,
         };
         ResultSet {
             columns: vec!["id".into(), "name".into(), "ok".into()],

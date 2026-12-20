@@ -112,6 +112,7 @@ fn column_meta(c: &mysql::Column) -> ColumnMeta {
         type_name: Some(name),
         primary_key: c.flags().contains(ColumnFlags::PRI_KEY_FLAG),
         boolean,
+        json: ty == T::MYSQL_TYPE_JSON,
     }
 }
 

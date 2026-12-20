@@ -26,6 +26,8 @@ pub struct ColumnMeta {
     pub primary_key: bool,
     /// The column holds booleans; values keep the engine's own display.
     pub boolean: bool,
+    /// The column holds `JSON`/`JSONB` documents, stored as text.
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

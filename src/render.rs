@@ -9,7 +9,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::str::FromStr;
 
-use crate::client::{ResultSet, Value};
+use crate::client::{ColumnMeta, ResultSet, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Format {
@@ -105,6 +105,27 @@ fn plain(v: &Value) -> String {
         Value::Text(t) => t.clone(),
         Value::Blob(b) => format!("x'{}'", hex(b)),
     }
+}
+
+/// Metadata of column `i`, when the source gave it for every column.
+fn meta_of(rs: &ResultSet, i: usize) -> Option<&ColumnMeta> {
+    rs.meta.get(i).filter(|_| rs.meta.len() == rs.columns.len())
+}
+
+/// The document in a `JSON`/`JSONB` cell, when it parses.
+fn json_of(v: &Value, meta: Option<&ColumnMeta>) -> Option<serde_json::Value> {
+    match v {
+        Value::Text(t) if meta.is_some_and(|m| m.json) => serde_json::from_str(t).ok(),
+        _ => None,
+    }
+}
+
+/// Text for a cell in the table and vertical formats: `JSON` columns show
+/// their document on one line.
+fn cell(rs: &ResultSet, i: usize, v: &Value) -> String {
+    json_of(v, meta_of(rs, i))
+        .and_then(|j| serde_json::to_string(&j).ok())
+        .unwrap_or_else(|| display(v))
 }
 
 /// Text for a value in the table and vertical formats.
