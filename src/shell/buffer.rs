@@ -109,6 +109,26 @@ impl Buffer {
             .map_or(self.text.len(), |i| self.cursor + i)
     }
 
+    /// Removes the line the cursor is on, with its line break. The cursor
+    /// lands on the same column of the line that takes its place.
+    pub fn delete_line(&mut self) {
+        let (row, col) = self.position();
+        let start = self.line_start();
+        let end = self.line_end();
+        if end < self.text.len() {
+            self.text.replace_range(start..=end, "");
+            self.cursor = start;
+            self.to(row, col);
+        } else if start > 0 {
+            // The last line: its break goes with it, and the cursor moves up.
+            self.text.replace_range(start - 1..end, "");
+            self.cursor = start - 1;
+            self.to(row - 1, col);
+        } else {
+            self.clear();
+        }
+    }
+
     pub fn home(&mut self) {
         self.cursor = self.line_start();
     }
@@ -238,6 +258,24 @@ mod tests {
         assert_eq!(b.text(), "select  name");
         b.kill_to_start();
         assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn deletes_the_current_line() {
+        let mut b = buf("one\ntwo\nthree");
+        b.up();
+        b.delete_line();
+        assert_eq!((b.text(), b.position()), ("one\nthree", (1, 3)));
+        b.delete_line();
+        assert_eq!((b.text(), b.position()), ("one", (0, 3)));
+        b.delete_line();
+        assert_eq!(b.text(), "");
+        b.delete_line();
+        assert_eq!(b.text(), "");
+        let mut b = buf("a\nb");
+        b.up();
+        b.delete_line();
+        assert_eq!(b.text(), "b");
     }
 
     #[test]

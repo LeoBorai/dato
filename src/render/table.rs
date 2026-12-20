@@ -108,6 +108,18 @@ fn ascii(rs: &ResultSet, colors: bool, stacked: bool, out: &mut dyn Write) -> io
             (name, ty)
         })
         .collect();
+    // `PK` and `FK` under the type of key columns, in the stacked header.
+    let marks: Vec<String> = (0..header.len())
+        .map(|i| match meta(i) {
+            Some(m) => [(m.primary_key, "PK"), (m.foreign_key, "FK")]
+                .iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, s)| *s)
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => String::new(),
+        })
+        .collect();
     let rows: Vec<Vec<(String, Option<Style>, bool)>> = rs
         .rows
         .iter()
@@ -129,7 +141,17 @@ fn ascii(rs: &ResultSet, colors: bool, stacked: bool, out: &mut dyn Write) -> io
         let ty = h.1.as_deref().map_or(0, UnicodeWidthStr::width);
         if stacked { name.max(ty) } else { name + ty }
     };
+    let second_w = |i: usize| {
+        let ty = header[i].1.as_deref().map_or(0, UnicodeWidthStr::width);
+        let mark = marks[i].len();
+        ty + mark + usize::from(ty > 0 && mark > 0)
+    };
     let mut widths: Vec<usize> = header.iter().map(head_w).collect();
+    if stacked {
+        for (i, w) in widths.iter_mut().enumerate() {
+            *w = (*w).max(second_w(i));
+        }
+    }
     for row in &rows {
         for (i, c) in row.iter().enumerate() {
             widths[i] = widths[i].max(UnicodeWidthStr::width(c.0.as_str()));
@@ -156,23 +178,37 @@ fn ascii(rs: &ResultSet, colors: bool, stacked: bool, out: &mut dyn Write) -> io
         let line = |second: bool| -> Vec<String> {
             header
                 .iter()
+                .enumerate()
                 .zip(&widths)
-                .map(|(h, w)| {
-                    let (text, style) = if second {
-                        (
-                            h.1.as_deref().unwrap_or(""),
-                            Style::new().italic().fg(Color::DarkGray),
-                        )
+                .map(|((i, h), w)| {
+                    if second {
+                        let ty = h.1.as_deref().unwrap_or("");
+                        let muted = Style::new().italic().fg(Color::DarkGray);
+                        let key = if marks[i].starts_with("PK") {
+                            Style::new().bold().fg(Color::Fixed(214))
+                        } else {
+                            Style::new().bold().fg(Color::Cyan)
+                        };
+                        let mut text = paint(ty, colors.then_some(muted));
+                        if !marks[i].is_empty() {
+                            if !ty.is_empty() {
+                                text.push(' ');
+                            }
+                            text += &paint(&marks[i], colors.then_some(key));
+                        }
+                        let gap = " ".repeat(w.saturating_sub(second_w(i)));
+                        format!("{text}{gap}")
                     } else {
-                        (h.0.as_str(), Style::new().bold().fg(Color::LightBlue))
-                    };
-                    let gap = " ".repeat(w.saturating_sub(UnicodeWidthStr::width(text)));
-                    format!("{}{gap}", paint(text, colors.then_some(style)))
+                        let style = Style::new().bold().fg(Color::LightBlue);
+                        let gap =
+                            " ".repeat(w.saturating_sub(UnicodeWidthStr::width(h.0.as_str())));
+                        format!("{}{gap}", paint(&h.0, colors.then_some(style)))
+                    }
                 })
                 .collect()
         };
         writeln!(out, "│ {} │", line(false).join(" │ "))?;
-        if header.iter().any(|h| h.1.is_some()) {
+        if header.iter().any(|h| h.1.is_some()) || marks.iter().any(|m| !m.is_empty()) {
             writeln!(out, "│ {} │", line(true).join(" │ "))?;
         }
         if rows.is_empty() {
@@ -471,6 +507,7 @@ mod tests {
             primary_key: pk,
             boolean,
             json: false,
+            foreign_key: false,
         };
         ResultSet {
             columns: vec!["id".into(), "name".into(), "ok".into()],
@@ -543,5 +580,41 @@ mod tests {
         let r = rs("c", vec![Value::Text(long.clone())]);
         let s = render_to_string(&r, Format::Ascii);
         assert!(s.contains(&long) && !s.contains('…'), "{s}");
+    }
+
+    #[test]
+    fn stacked_header_flags_keys() {
+        use crate::client::ColumnMeta;
+        let m = |t: &str, pk, fk| ColumnMeta {
+            type_name: Some(t.into()),
+            primary_key: pk,
+            foreign_key: fk,
+            ..Default::default()
+        };
+        let r = ResultSet {
+            columns: vec!["id".into(), "user_id".into(), "note".into()],
+            rows: vec![vec![
+                Value::Integer(1),
+                Value::Integer(2),
+                Value::Text("x".into()),
+            ]],
+            meta: vec![
+                m("integer", true, false),
+                m("integer", false, true),
+                m("text", false, false),
+            ],
+        };
+        let mut out = Vec::new();
+        super::render_stacked(&r, false, &mut out).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        let types = s.lines().nth(2).unwrap();
+        assert!(
+            types.contains("integer PK") && types.contains("integer FK"),
+            "{s}"
+        );
+        assert!(
+            !types.contains("text PK") && !types.contains("text FK"),
+            "{s}"
+        );
     }
 }

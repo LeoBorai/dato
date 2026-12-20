@@ -28,6 +28,8 @@ pub struct ColumnMeta {
     pub boolean: bool,
     /// The column holds `JSON`/`JSONB` documents, stored as text.
     pub json: bool,
+    /// The column is part of a foreign key of its table.
+    pub foreign_key: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

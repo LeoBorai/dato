@@ -113,6 +113,7 @@ fn column_meta(c: &mysql::Column) -> ColumnMeta {
         primary_key: c.flags().contains(ColumnFlags::PRI_KEY_FLAG),
         boolean,
         json: ty == T::MYSQL_TYPE_JSON,
+        foreign_key: false,
     }
 }
 
@@ -213,6 +214,8 @@ impl MySqlClient {
 
     fn run_one(&mut self, sql: &str) -> Result<Vec<StatementResult>, mysql::Error> {
         let mut out = Vec::new();
+        // Where each column of each result comes from: schema, table, column.
+        let mut origins: Vec<Vec<(String, String, String)>> = Vec::new();
         let mut result = self.conn.query_iter(sql)?;
         while let Some(set) = result.iter() {
             let columns: Vec<String> = set
@@ -226,6 +229,19 @@ impl MySqlClient {
                 continue;
             }
             let meta = set.columns().as_ref().iter().map(column_meta).collect();
+            origins.push(
+                set.columns()
+                    .as_ref()
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.schema_str().into_owned(),
+                            c.org_table_str().into_owned(),
+                            c.org_name_str().into_owned(),
+                        )
+                    })
+                    .collect(),
+            );
             let mut rows = Vec::new();
             for row in set {
                 rows.push(row_values(row?));
@@ -236,7 +252,44 @@ impl MySqlClient {
                 meta,
             }));
         }
+        drop(result);
+        self.flag_foreign_keys(&mut out, &origins);
         Ok(out)
+    }
+
+    /// Marks the result columns that belong to a foreign key. Done once the
+    /// results are read, as the connection is busy until then.
+    fn flag_foreign_keys(
+        &mut self,
+        results: &mut [StatementResult],
+        origins: &[Vec<(String, String, String)>],
+    ) {
+        let mut known: std::collections::HashMap<(String, String), Vec<String>> =
+            Default::default();
+        let sets = results.iter_mut().filter_map(|r| match r {
+            StatementResult::Rows(rs) => Some(rs),
+            _ => None,
+        });
+        for (rs, cols) in sets.zip(origins) {
+            for (meta, (schema, table, column)) in rs.meta.iter_mut().zip(cols) {
+                if table.is_empty() || column.is_empty() {
+                    continue;
+                }
+                let keys = known
+                    .entry((schema.clone(), table.clone()))
+                    .or_insert_with(|| {
+                        self.conn
+                            .exec::<String, _, _>(
+                                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
+                                 AND REFERENCED_TABLE_NAME IS NOT NULL",
+                                (schema.as_str(), table.as_str()),
+                            )
+                            .unwrap_or_default()
+                    });
+                meta.foreign_key = keys.iter().any(|k| k.eq_ignore_ascii_case(column));
+            }
+        }
     }
 
     fn query_set(&mut self, sql: &str, params: Params) -> Result<ResultSet, ClientError> {

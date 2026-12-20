@@ -198,6 +198,7 @@ impl PsqlClient {
         sources: &[(Option<u32>, Option<i16>)],
     ) -> Vec<ColumnMeta> {
         let mut keys: std::collections::HashMap<u32, Vec<i16>> = Default::default();
+        let mut refs: std::collections::HashMap<u32, Vec<i16>> = Default::default();
         types
             .iter()
             .zip(sources)
@@ -209,14 +210,33 @@ impl PsqlClient {
                         .contains(n),
                     _ => false,
                 };
+                let foreign_key = match (oid, attnum) {
+                    (Some(oid), Some(n)) if *oid != 0 => refs
+                        .entry(*oid)
+                        .or_insert_with(|| self.foreign_key_attnums(*oid))
+                        .contains(n),
+                    _ => false,
+                };
                 ColumnMeta {
                     type_name: Some(ty.name().to_string()),
                     primary_key,
                     boolean: *ty == Type::BOOL,
                     json: *ty == Type::JSON || *ty == Type::JSONB,
+                    foreign_key,
                 }
             })
             .collect()
+    }
+
+    fn foreign_key_attnums(&mut self, oid: u32) -> Vec<i16> {
+        self.client
+            .query(
+                "SELECT unnest(conkey)::int2 FROM pg_constraint \
+                 WHERE contype = 'f' AND conrelid = $1",
+                &[&oid],
+            )
+            .map(|rows| rows.iter().map(|r| r.get::<_, i16>(0)).collect())
+            .unwrap_or_default()
     }
 
     fn primary_key_attnums(&mut self, oid: u32) -> Vec<i16> {
