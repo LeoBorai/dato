@@ -22,18 +22,6 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-/// Longest cell text in the `ascii` table; longer text ends in `…`.
-const MAX_CELL_WIDTH: usize = 60;
-
-fn truncate(s: String) -> String {
-    if s.chars().count() <= MAX_CELL_WIDTH {
-        return s;
-    }
-    let mut t: String = s.chars().take(MAX_CELL_WIDTH - 1).collect();
-    t.push('…');
-    t
-}
-
 fn pad(text: &str, width: usize, right: bool) -> String {
     let gap = width.saturating_sub(UnicodeWidthStr::width(text));
     if right {
@@ -87,7 +75,7 @@ fn value_style(v: &Value, meta: Option<&ColumnMeta>) -> Option<Style> {
 ///
 /// With `colors`, header names are bold light blue with a plain type, and
 /// values are colored by kind (key orange, boolean yellow, number magenta,
-/// NULL dim italic); text stays neutral. Cells are cut at 60 characters.
+/// NULL dim italic); text stays neutral.
 pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Result<()> {
     let meta = |i: usize| rs.meta.get(i).filter(|_| rs.meta.len() == rs.columns.len());
     let header: Vec<(String, Option<String>)> = rs
@@ -102,13 +90,7 @@ pub fn render_ascii(rs: &ResultSet, colors: bool, out: &mut dyn Write) -> io::Re
         .map(|r| {
             r.iter()
                 .enumerate()
-                .map(|(i, v)| {
-                    (
-                        truncate(clean(&display(v))),
-                        value_style(v, meta(i)),
-                        v.is_numeric(),
-                    )
-                })
+                .map(|(i, v)| (clean(&display(v)), value_style(v, meta(i)), v.is_numeric()))
                 .collect()
         })
         .collect();
@@ -492,10 +474,10 @@ mod tests {
     }
 
     #[test]
-    fn long_text_is_truncated() {
-        let r = rs("c", vec![Value::Text("x".repeat(100))]);
+    fn long_text_is_not_truncated() {
+        let long = "x".repeat(100);
+        let r = rs("c", vec![Value::Text(long.clone())]);
         let s = render_to_string(&r, Format::Ascii);
-        let cell = format!("{}…", "x".repeat(59));
-        assert!(s.contains(&cell) && !s.contains(&"x".repeat(60)), "{s}");
+        assert!(s.contains(&long) && !s.contains('…'), "{s}");
     }
 }

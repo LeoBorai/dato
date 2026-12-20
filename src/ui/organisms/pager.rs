@@ -4,6 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nu_ansi_term::{Color, Style};
 
+use super::table_wrap::wrap_table;
 use crate::ui::atoms::{Viewport, clip};
 use crate::ui::{Line, Step, Widget};
 
@@ -36,6 +37,9 @@ pub enum PageTurn {
 
 pub struct Pager<'a> {
     view: Viewport,
+    /// The table as rendered, kept to wrap and unwrap it.
+    text: String,
+    wrapped: bool,
     columns: usize,
     rows: usize,
     paging: Option<Paging<'a>>,
@@ -56,20 +60,39 @@ impl<'a> Pager<'a> {
     /// A pager for `text` on a terminal of `columns` x `rows`. One row is kept
     /// for the status line and one so the prompt stays on screen.
     pub fn new(text: &str, columns: usize, rows: usize) -> Self {
+        let (view, width) = Self::view(text, columns, rows, false);
+        Self {
+            view,
+            text: text.to_string(),
+            wrapped: false,
+            columns: width,
+            rows,
+            paging: None,
+        }
+    }
+
+    /// A viewport over `text`, wrapped to the terminal when `wrap`, and the
+    /// width it shows.
+    fn view(text: &str, columns: usize, rows: usize, wrap: bool) -> (Viewport, usize) {
         // One cell less than the terminal so a full line never auto-wraps.
         let width = columns.saturating_sub(1).max(1);
+        let wrapped = if wrap { wrap_table(text, width) } else { None };
+        let text = wrapped.as_deref().unwrap_or(text);
         let lines = text.lines().count();
         let height = lines.min(rows.saturating_sub(2)).max(1);
         let mut view = Viewport::new(text, width, height);
         if is_boxed_table(text) {
             view = view.pin(TABLE_HEAD);
         }
-        Self {
-            view,
-            columns: width,
-            rows,
-            paging: None,
+        (view, width)
+    }
+
+    fn toggle_wrap(&mut self) {
+        if !is_boxed_table(&self.text) {
+            return;
         }
+        self.wrapped = !self.wrapped;
+        self.view = Self::view(&self.text, self.columns + 1, self.rows, self.wrapped).0;
     }
 
     /// Shows `summary` in the status line and, when `keys`, reads other pages
@@ -99,7 +122,8 @@ impl<'a> Pager<'a> {
                 paging.error = None;
                 // Same columns stay in view; rows start at the top.
                 let left = self.view.columns().0 - 1;
-                self.view = Pager::new(&text, self.columns + 1, self.rows).view;
+                self.view = Self::view(&text, self.columns + 1, self.rows, self.wrapped).0;
+                self.text = text;
                 self.view.scroll_to(left);
             }
             Ok(None) => {}
@@ -115,6 +139,9 @@ impl<'a> Pager<'a> {
             parts.push(format!("lines {r1}-{r2} of {rt}"));
         }
         let mut keys = Vec::new();
+        if is_boxed_table(&self.text) {
+            keys.push(if self.wrapped { "w unwrap" } else { "w wrap" });
+        }
         if self.view.can_scroll_horizontally() {
             keys.push("Left/Right scroll");
         }
@@ -163,6 +190,10 @@ impl Widget for Pager<'_> {
                 }
                 _ => {}
             }
+        }
+        if key.code == KeyCode::Char('w') && !key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.toggle_wrap();
+            return Step::Continue;
         }
         self.view.on_key(key)
     }
@@ -226,6 +257,24 @@ mod tests {
         assert!(status(&p).contains("showing 3-4"));
         drop(p);
         assert_eq!(asked, [PageTurn::Previous, PageTurn::Next]);
+    }
+
+    #[test]
+    fn w_wraps_a_wide_table_and_unwraps_it() {
+        let table = "┌────┬──────────────────────────┐\n\
+                     │ id │ note                     │\n\
+                     ╞════╪══════════════════════════╡\n\
+                     │  1 │ abcdefghijklmnopqrstuvwx │\n\
+                     └────┴──────────────────────────┘\n";
+        let mut p = Pager::new(table, 20, 24);
+        assert!(p.view.can_scroll_horizontally());
+        assert!(p.status().text().contains("w wrap"));
+        feed(&mut p, [key(KeyCode::Char('w'))]);
+        assert!(!p.view.can_scroll_horizontally());
+        assert!(p.status().text().contains("w unwrap"));
+        assert_eq!(p.render()[4].text(), "│    │ klmnopqrst │");
+        feed(&mut p, [key(KeyCode::Char('w'))]);
+        assert!(p.view.can_scroll_horizontally());
     }
 
     #[test]

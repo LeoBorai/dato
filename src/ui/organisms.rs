@@ -3,6 +3,7 @@
 mod connect_wizard;
 mod modal;
 mod pager;
+mod table_wrap;
 mod welcome;
 
 pub use connect_wizard::{ConnectWizard, NewConnection};
