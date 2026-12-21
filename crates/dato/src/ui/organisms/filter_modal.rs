@@ -90,6 +90,11 @@ fn parse_select(sql: &str, server: Server) -> Option<(String, String)> {
     Some((list, table))
 }
 
+/// The table a single-table `SELECT` reads, as written.
+pub fn select_table(sql: &str, server: Server) -> Option<String> {
+    parse_select(sql, server).map(|(_, table)| table)
+}
+
 /// The value as a literal to compare with, `None` for a blob.
 fn literal(server: Server, value: &Value) -> Option<String> {
     Some(match value {

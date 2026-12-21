@@ -22,8 +22,8 @@ use crate::tui::{self, interrupt};
 use crate::ui::atoms::{InputHistory, Panel, ansi, browser};
 use crate::ui::molecules::{Edit, Scope};
 use crate::ui::organisms::{
-    CellKey, CellModal, ConsoleKey, ConsolePanel, EditorPanel, Entry, FilterKey, FilterModal,
-    REPO_URL, ResultsKey, ResultsPanel, StatusBar, draw_quit_dialog, is_boxed_table,
+    CellKey, CellModal, ConsoleKey, ConsolePanel, CopyKey, CopyMenu, EditorPanel, Entry, FilterKey,
+    FilterModal, REPO_URL, ResultsKey, ResultsPanel, StatusBar, draw_quit_dialog, is_boxed_table,
 };
 use crate::ui::screen::{Screen, leave};
 use crate::ui::templates::shell_layout;
@@ -64,6 +64,8 @@ struct ShellPage {
     console: ConsolePanel,
     /// A cell opened to be read in full.
     cell: Option<CellModal>,
+    /// The formats to copy every row in.
+    copy_menu: Option<CopyMenu>,
     /// A filter by a cell, waiting to be confirmed.
     filter: Option<FilterModal>,
     focus: Panel,
@@ -93,6 +95,7 @@ impl ShellPage {
             console: ConsolePanel::new(commands),
             cell: None,
             filter: None,
+            copy_menu: None,
             focus: Panel::Editor,
             running: false,
             fullscreen: false,
@@ -221,6 +224,7 @@ impl ShellPage {
                 .cell
                 .as_ref()
                 .map(CellModal::hint)
+                .or_else(|| self.copy_menu.as_ref().map(|m| m.hint().to_string()))
                 .or_else(|| self.filter.as_ref().map(|f| f.hint().to_string())),
             running: self.running,
             focus: self.focus,
@@ -229,6 +233,9 @@ impl ShellPage {
         .draw(f, areas.footer);
         if let Some(cell) = &mut self.cell {
             cell.draw(f);
+        }
+        if let Some(menu) = &self.copy_menu {
+            menu.draw(f);
         }
         if let Some(filter) = &self.filter {
             filter.draw(f);
@@ -265,6 +272,19 @@ impl ShellPage {
                 }
                 KeyCode::Esc | KeyCode::Char('n' | 'N') => self.confirm_quit = false,
                 _ => {}
+            }
+            return false;
+        }
+        if let Some(menu) = self.copy_menu.as_mut()
+            && !ctrl_c
+        {
+            match menu.on_key(key) {
+                CopyKey::Keep => {}
+                CopyKey::Cancel => self.copy_menu = None,
+                CopyKey::Pick(format) => {
+                    self.copy_menu = None;
+                    self.notice = Some(self.results.copy_all(format, self.server()));
+                }
             }
             return false;
         }
@@ -371,6 +391,7 @@ impl ShellPage {
             ResultsKey::Turn(next) => self.turn(screen, next),
             ResultsKey::Open(cell) => self.cell = Some(*cell),
             ResultsKey::Notice(text) => self.notice = Some(text),
+            ResultsKey::CopyAll => self.copy_menu = Some(CopyMenu::default()),
             ResultsKey::Filter(now) => return self.filter_by_cell(screen, now),
         }
         false

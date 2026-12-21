@@ -52,7 +52,7 @@ impl StatusBar<'_> {
         } else if self.focus == Panel::Results {
             let wrap = if self.wrapped { "w unwrap" } else { "w wrap" };
             format!(
-                "[2] Results · ↑/↓ row · ←/→ cell · Enter open cell · f/F filter · c copy row as JSON · C copy all · [ ] result · {wrap} · {} · [1] editor · [3] console",
+                "[2] Results · ↑/↓ row · ←/→ cell · Enter open cell · f/F filter · y copy cell · Y copy row as JSON · Ctrl+y copy all · [ ] result · {wrap} · {} · [1] editor · [3] console",
                 page_keys()
             )
         } else if self.focus == Panel::Console {

@@ -9,12 +9,15 @@ use crate::ui::atoms::Panel;
 /// Share of the body the top row takes, in percent, while the editor or the
 /// console is focused.
 const TOP_SHARE: u16 = 80;
-/// And while the results are focused, which gives them 80%.
-const TOP_SHARE_RESULTS: u16 = 20;
-/// Width of the panel that has the focus, in percent of the top row; with the
-/// results focused, the editor and the console split it evenly.
-const ACTIVE_SHARE: u16 = 70;
+/// And while the results are focused, which gives them 90%.
+const TOP_SHARE_RESULTS: u16 = 10;
+/// Width of the panel that has the focus, in percent of the top row, when the
+/// screen is too narrow for an even split.
+const ACTIVE_SHARE: u16 = 80;
+/// The editor and the console split the top row evenly, unless it is narrower
+/// than `MIN_EVEN_WIDTH` columns; with the results focused they always do.
 const EVEN_SHARE: u16 = 50;
+const MIN_EVEN_WIDTH: u16 = 100;
 
 /// Where each part goes. `console` and `results` are `None` while the editor
 /// has the whole body.
@@ -51,10 +54,11 @@ pub fn shell_layout(area: Rect, focus: Panel, fullscreen: bool) -> ShellAreas {
         .min(body.height.saturating_sub(3));
     let [top, results] =
         Layout::vertical([Constraint::Length(share), Constraint::Min(1)]).areas(body);
+    let constrained = area.width < MIN_EVEN_WIDTH;
     let editor_share = match focus {
-        Panel::Editor => ACTIVE_SHARE,
-        Panel::Console => 100 - ACTIVE_SHARE,
-        Panel::Results => EVEN_SHARE,
+        Panel::Editor if constrained => ACTIVE_SHARE,
+        Panel::Console if constrained => 100 - ACTIVE_SHARE,
+        _ => EVEN_SHARE,
     };
     let [editor, console] = Layout::horizontal([
         Constraint::Percentage(editor_share),
@@ -75,8 +79,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_focused_panel_is_the_wide_one() {
-        let screen = Rect::new(0, 0, 100, 40);
+    fn the_top_row_splits_evenly_when_there_is_room() {
+        for focus in [Panel::Editor, Panel::Console, Panel::Results] {
+            let a = shell_layout(Rect::new(0, 0, 100, 40), focus, false);
+            assert_eq!(a.editor.width, a.console.unwrap().width);
+        }
+    }
+
+    #[test]
+    fn the_focused_panel_is_the_wide_one_when_constrained() {
+        let screen = Rect::new(0, 0, 98, 40);
         let a = shell_layout(screen, Panel::Editor, false);
         assert!(a.editor.width > a.console.unwrap().width);
         let a = shell_layout(screen, Panel::Console, false);
@@ -95,7 +107,7 @@ mod tests {
             assert_eq!(a.editor.height, 30);
         }
         let a = shell_layout(screen, Panel::Results, false);
-        assert_eq!(a.results.unwrap().height, 31);
+        assert_eq!(a.results.unwrap().height, 35);
     }
 
     #[test]
