@@ -28,6 +28,19 @@ impl JsonTableProvider {
         let text = std::fs::read_to_string(path)?;
         let objects = parse_objects(&text)
             .map_err(|e| FileError::Source(format!("{}: {e}", path.display())))?;
+        Self::from_objects(objects, path)
+    }
+
+    /// A table with one row per object, as read from `path`. Other formats
+    /// that hold records build their rows through this.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there are no objects to infer the schema from.
+    pub(crate) fn from_objects(
+        objects: Vec<Map<String, Json>>,
+        path: &Path,
+    ) -> Result<Self, FileError> {
         if objects.is_empty() {
             return Err(FileError::Source(format!(
                 "{}: no records, cannot infer schema",

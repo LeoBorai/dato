@@ -1,4 +1,4 @@
-//! File client: SQL over static JSON, BSON, CSV and Parquet files.
+//! File client: SQL over static JSON, BSON, XML, CSV and Parquet files.
 //!
 //! The engine lives in the `dato-file` crate; this adapts it to [`Client`]:
 //! results become [`ResultSet`]s, errors become [`ClientError`]s, and the

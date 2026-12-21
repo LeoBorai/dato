@@ -255,7 +255,7 @@ pub fn import(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
 
 /// `\load @file`: adds a file to a file connection; the `@` is optional.
 pub fn load(s: &mut Session, arg: Option<&str>) -> Vec<Output> {
-    const USAGE: &str = "usage: \\load @file.(csv|json|bson|parquet), or a directory";
+    const USAGE: &str = "usage: \\load @file.(csv|json|bson|xml|parquet), or a directory";
     let words = match split_words(arg.unwrap_or_default()) {
         Ok(w) => w,
         Err(e) => return vec![Output::Error(e)],
