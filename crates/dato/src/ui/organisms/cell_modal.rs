@@ -42,6 +42,27 @@ fn reference_sql(fk: &ForeignKey, value: &Value) -> Option<String> {
     ))
 }
 
+/// Share of the screen the modal takes at least in width, and at most in
+/// both directions, in percent.
+const MIN_WIDTH_SHARE: u16 = 50;
+const MAX_SHARE: u16 = 80;
+
+/// Half the screen, growing to 80% when the longest line needs it.
+fn modal_width(screen: u16, longest_line: usize) -> u16 {
+    let min = (screen * MIN_WIDTH_SHARE / 100).max(20).min(screen);
+    let max = (screen * MAX_SHARE / 100).max(min);
+    let wanted = u16::try_from(longest_line.saturating_add(2)).unwrap_or(u16::MAX);
+    wanted.clamp(min, max)
+}
+
+/// As tall as the text, up to 80% of the screen; the rest scrolls. Adds the
+/// two borders and the find bar.
+fn modal_height(screen: u16, text_lines: usize) -> u16 {
+    let max = (screen * MAX_SHARE / 100).max(6).min(screen);
+    let wanted = u16::try_from(text_lines.saturating_add(3)).unwrap_or(u16::MAX);
+    wanted.clamp(6.min(max), max)
+}
+
 pub struct CellModal {
     /// Column name, type and row, for the title.
     title: String,
@@ -99,7 +120,7 @@ impl CellModal {
             ""
         };
         format!(
-            "Cell · {go}Esc close · Tab JSON pretty/raw · / find · n/N next/previous · ↑/↓ PgUp/PgDn scroll · c copy"
+            "Cell · {go}Esc close · Tab JSON pretty/raw · / find · n/N next/previous · ↑/↓ PgUp/PgDn scroll · y copy"
         )
     }
 
@@ -151,7 +172,7 @@ impl CellModal {
             KeyCode::PageDown | KeyCode::Char(' ') => self.scroll += page,
             KeyCode::Char('g') | KeyCode::Home => self.scroll = 0,
             KeyCode::Char('G') | KeyCode::End => self.scroll = usize::MAX / 2,
-            KeyCode::Char('c' | 'y') => {
+            KeyCode::Char('y') => {
                 clipboard::copy(self.text());
                 return CellKey::Copied;
             }
@@ -162,8 +183,15 @@ impl CellModal {
 
     pub fn draw(&mut self, f: &mut Frame) {
         let screen = f.area();
-        let width = (screen.width * 9 / 10).max(20).min(screen.width);
-        let height = (screen.height * 9 / 10).max(6).min(screen.height);
+        let longest = self
+            .text()
+            .split('\n')
+            .map(|l| l.chars().count())
+            .max()
+            .unwrap_or(0);
+        let width = modal_width(screen.width, longest);
+        let wrapped = wrap_lines(self.text(), width.saturating_sub(2).max(1) as usize).len();
+        let height = modal_height(screen.height, wrapped);
         let rect = Rect::new(
             screen.x + (screen.width - width) / 2,
             screen.y + (screen.height - height) / 2,
@@ -266,7 +294,7 @@ impl CellModal {
                     ),
                     Span::raw(" Go to reference "),
                     Span::styled(
-                        format!("→ {table}.{column} · / find · c copy · Esc close"),
+                        format!("→ {table}.{column} · / find · y copy · Esc close"),
                         Style::default().fg(Color::DarkGray),
                     ),
                 ])
@@ -290,6 +318,20 @@ mod tests {
             ref_table: "users".into(),
             ref_column: "id".into(),
         }
+    }
+
+    #[test]
+    fn modal_is_half_the_screen_and_grows_to_eighty_percent() {
+        assert_eq!(modal_width(100, 5), 50);
+        assert_eq!(modal_width(100, 60), 62);
+        assert_eq!(modal_width(100, 500), 80);
+    }
+
+    #[test]
+    fn modal_is_as_tall_as_the_text_up_to_eighty_percent() {
+        assert_eq!(modal_height(50, 1), 6);
+        assert_eq!(modal_height(50, 10), 13);
+        assert_eq!(modal_height(50, 500), 40);
     }
 
     #[test]

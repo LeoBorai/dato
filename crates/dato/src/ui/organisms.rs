@@ -6,6 +6,7 @@
 mod cell_modal;
 mod connect_wizard;
 mod console_panel;
+mod copy_menu;
 mod editor_panel;
 mod filter_modal;
 mod modal;
@@ -18,6 +19,7 @@ mod welcome;
 pub use cell_modal::{CellKey, CellModal};
 pub use connect_wizard::{ConnectWizard, NewConnection};
 pub use console_panel::{ConsoleKey, ConsolePanel};
+pub use copy_menu::{CopyFormat, CopyKey, CopyMenu};
 pub use editor_panel::EditorPanel;
 pub use filter_modal::{FilterKey, FilterModal};
 pub use modal::{ConfirmModal, NoticeModal, PasswordModal};

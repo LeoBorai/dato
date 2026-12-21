@@ -9,10 +9,13 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 use super::cell_modal::CellModal;
+use super::copy_menu::CopyFormat;
+use super::filter_modal::select_table;
 use super::table_wrap::{is_boxed_table, wrap_table};
 use crate::client::ResultSet;
 use crate::paging::ResultPage;
-use crate::render::{Format, render_to_string, row_json};
+use crate::render::{Format, cell_text, inserts_to_string, render_to_string, row_json};
+use crate::server::Server;
 use crate::ui::atoms::line_style::patch_range;
 use crate::ui::atoms::{ansi, clipboard, panel_block};
 use crate::ui::molecules::TableLines;
@@ -72,6 +75,8 @@ pub enum ResultsKey {
     Open(Box<CellModal>),
     /// Say something in the footer.
     Notice(String),
+    /// Ask which format to copy every row in.
+    CopyAll,
     /// Filter the table by the selected cell: `true` runs the filter at once,
     /// `false` asks first.
     Filter(bool),
@@ -263,28 +268,44 @@ impl ResultsPanel {
         }
     }
 
-    /// Copies the selected row (or, with `all`, every row) as JSON; says what
-    /// happened.
-    fn copy_json(&self, all: bool) -> String {
+    /// Copies the selected cell's value; says what happened.
+    fn copy_cell(&self) -> String {
+        let (Some(set), Some(row)) = (self.current_set(), self.hover) else {
+            return "Select a cell first: hover it or use Up/Down".into();
+        };
+        let col = self.cell.min(set.columns.len().saturating_sub(1));
+        let Some(text) = cell_text(set, row, col) else {
+            return "Nothing to copy: no such cell".into();
+        };
+        clipboard::copy(&text.raw);
+        "Copied the cell".into()
+    }
+
+    /// Copies the selected row as JSON; says what happened.
+    fn copy_row(&self) -> String {
+        let (Some(set), Some(row)) = (self.current_set(), self.hover) else {
+            return "Select a row first: hover it or use Up/Down".into();
+        };
+        clipboard::copy(&row_json(set, row).unwrap_or_default());
+        format!("Copied row {} as JSON", row + 1)
+    }
+
+    /// Copies every row in `format`; says what happened.
+    pub fn copy_all(&self, format: CopyFormat, server: Server) -> String {
         let Some(set) = self.current_set() else {
             return "Nothing to copy: the result has no rows".into();
         };
-        let (text, what) = if all {
-            (
-                render_to_string(set, Format::Json),
-                format!("all {} rows", set.rows.len()),
-            )
-        } else {
-            let Some(row) = self.hover else {
-                return "Select a row first: hover it or use Up/Down".into();
-            };
-            (
-                row_json(set, row).unwrap_or_default(),
-                format!("row {}", row + 1),
-            )
+        let text = match format {
+            CopyFormat::Csv => render_to_string(set, Format::Csv),
+            CopyFormat::Json => render_to_string(set, Format::Json),
+            CopyFormat::Sql => {
+                let sql = self.groups.get(self.shown).map_or("", |g| g.sql.as_str());
+                let table = select_table(sql, server).unwrap_or_else(|| "table_name".into());
+                inserts_to_string(set, server, &table)
+            }
         };
         clipboard::copy(&text);
-        format!("Copied {what} as JSON")
+        format!("Copied all {} rows as {}", set.rows.len(), format.name())
     }
 
     /// Selects the cell `delta` columns away and brings it into view.
@@ -336,10 +357,22 @@ impl ResultsPanel {
 
     pub fn on_key(&mut self, key: KeyEvent) -> ResultsKey {
         let page = self.view_h.saturating_sub(1).max(1) as isize;
+        // macOS terminals without "Option as Meta" send Option+y as `¥`.
+        if key.code == KeyCode::Char('¥') && self.current_set().is_some() {
+            return ResultsKey::CopyAll;
+        }
         if key
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
         {
+            if key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+                && matches!(key.code, KeyCode::Char('y' | 'Y'))
+                && self.current_set().is_some()
+            {
+                return ResultsKey::CopyAll;
+            }
             return match key.code {
                 KeyCode::Left => ResultsKey::Turn(false),
                 KeyCode::Right => ResultsKey::Turn(true),
@@ -369,8 +402,8 @@ impl ResultsPanel {
             KeyCode::Char(c @ ('f' | 'F')) if self.has_rows() && self.hover.is_some() => {
                 return ResultsKey::Filter(c == 'F');
             }
-            KeyCode::Char('c' | 'y') => return ResultsKey::Notice(self.copy_json(false)),
-            KeyCode::Char('C' | 'Y') => return ResultsKey::Notice(self.copy_json(true)),
+            KeyCode::Char('y') => return ResultsKey::Notice(self.copy_cell()),
+            KeyCode::Char('Y') => return ResultsKey::Notice(self.copy_row()),
             KeyCode::Left | KeyCode::Char('h') if self.has_rows() => self.move_cell(-1),
             KeyCode::Right | KeyCode::Char('l') if self.has_rows() => self.move_cell(1),
             KeyCode::Home if self.has_rows() => self.move_cell(isize::MIN / 2),

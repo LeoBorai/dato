@@ -181,6 +181,39 @@ fn display(v: &Value) -> String {
     }
 }
 
+/// Every row of `rs` as `INSERT` statements into `table`, for `server`.
+pub fn inserts_to_string(rs: &ResultSet, server: crate::server::Server, table: &str) -> String {
+    use crate::import::data::{Cell, ColumnType, literal, quote_ident};
+    let columns: Vec<String> = rs.columns.iter().map(|c| quote_ident(server, c)).collect();
+    let mut out = String::new();
+    for row in &rs.rows {
+        let values: Vec<String> = row
+            .iter()
+            .enumerate()
+            .map(|(c, v)| {
+                let boolean = meta_of(rs, c).is_some_and(|m| m.boolean);
+                let cell = match v {
+                    Value::Null => Cell::Null,
+                    Value::Integer(i @ (0 | 1)) if boolean => Cell::Bool(*i == 1),
+                    Value::Integer(i) => Cell::Number(i.to_string()),
+                    Value::Real(r) if r.is_finite() => Cell::Number(format!("{r:?}")),
+                    Value::Real(r) => Cell::Text(r.to_string()),
+                    Value::Numeric(n) => Cell::Number(n.clone()),
+                    Value::Text(t) => Cell::Text(t.clone()),
+                    Value::Blob(b) => Cell::Bytes(b.clone()),
+                };
+                literal(server, ColumnType::Integer, &cell)
+            })
+            .collect();
+        out.push_str(&format!(
+            "INSERT INTO {table} ({}) VALUES ({});\n",
+            columns.join(", "),
+            values.join(", ")
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +224,23 @@ mod tests {
             rows: vec![vec![Value::Integer(1)], vec![Value::Integer(22)]],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn inserts_one_statement_per_row() {
+        let rs = ResultSet {
+            columns: vec!["id".into(), "name".into()],
+            rows: vec![
+                vec![Value::Integer(1), Value::Text("o'neil".into())],
+                vec![Value::Integer(2), Value::Null],
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            inserts_to_string(&rs, crate::server::Server::Sqlite, "users"),
+            "INSERT INTO users (\"id\", \"name\") VALUES (1, 'o''neil');\n\
+             INSERT INTO users (\"id\", \"name\") VALUES (2, NULL);\n"
+        );
     }
 
     #[test]
