@@ -4,6 +4,7 @@ pub mod bson;
 pub mod csv;
 pub mod json;
 pub mod parquet;
+pub mod xml;
 
 use std::sync::Arc;
 
@@ -21,6 +22,9 @@ pub fn default_registry() -> SourceRegistry {
             Ok(Arc::new(json::JsonTableProvider::open(path)?) as Arc<dyn TableProvider>)
         });
     }
+    registry.register("xml", |path| {
+        Ok(Arc::new(xml::open(path)?) as Arc<dyn TableProvider>)
+    });
     registry.register("parquet", |path| {
         Ok(Arc::new(parquet::open(path)?) as Arc<dyn TableProvider>)
     });

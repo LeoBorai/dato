@@ -2,12 +2,12 @@
 name = "dato-file"
 version.workspace = true
 edition.workspace = true
-description = "SQL over static files: a query engine for JSON, BSON, CSV and Parquet"
+description = "SQL over static files: a query engine for JSON, BSON, XML, CSV and Parquet"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 readme = "README.md"
-keywords = ["sql", "csv", "json", "parquet", "query"]
+keywords = ["sql", "csv", "json", "xml", "parquet"]
 categories = ["database", "parser-implementations"]
 
 [dependencies]
@@ -15,6 +15,7 @@ bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"
 csv = "1.4.0"
 nom = "8"
 parquet.workspace = true
+quick-xml = "0.43.0"
 serde_json.workspace = true
 thiserror.workspace = true
 

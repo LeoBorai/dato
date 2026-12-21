@@ -15,7 +15,7 @@ use crate::sql::{self, Statement};
 use crate::types::{DataType, FileError, Row, SchemaRef};
 
 /// File extensions the engine can open.
-pub const EXTENSIONS: &[&str] = &["csv", "json", "jsonc", "bson", "parquet"];
+pub const EXTENSIONS: &[&str] = &["csv", "json", "jsonc", "bson", "xml", "parquet"];
 
 /// A file the engine reads, and the table it is queried as.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -87,7 +87,7 @@ pub static COMMANDS: &[SpecialCommand] = &[
     SpecialCommand {
         names: &["\\load"],
         syntax: "\\load @file",
-        help: "Add a CSV, JSON, BSON or Parquet file (or a directory of them) as a table.",
+        help: "Add a CSV, JSON, BSON, XML or Parquet file (or a directory of them) as a table.",
         needs_connection: true,
         only: Some(Server::File),
         run: commands::load,
