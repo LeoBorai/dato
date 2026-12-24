@@ -2,7 +2,7 @@
 //! past statements and the console, wired to the session that runs them.
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -15,6 +15,7 @@ use ratatui::widgets::Paragraph;
 use crate::client::ResultSet;
 use crate::editor::external;
 use crate::paths;
+use crate::refresh;
 use crate::render::stacked_table;
 use crate::server::Server;
 use crate::tui::session::{Output, PromptInfo, Session};
@@ -57,8 +58,23 @@ pub fn run(session: Session) -> i32 {
     }
 }
 
+/// A `SELECT` rerun on a fixed interval by `\\refresh`.
+struct Refresh {
+    every: Duration,
+    next: Instant,
+    sql: String,
+    /// The connection it was started on.
+    server: Server,
+}
+
 struct ShellPage {
     session: Session,
+    /// Set by `\\refresh`.
+    refresh: Option<Refresh>,
+    /// The last statement the user ran, which `\\refresh` repeats.
+    last_statement: Option<String>,
+    /// The statement being run is a refresh: it runs read-only.
+    refreshing: bool,
     results: ResultsPanel,
     editor: EditorPanel,
     console: ConsolePanel,
@@ -90,6 +106,9 @@ impl ShellPage {
         let commands = InputHistory::load_where(paths::history_file(), is_command);
         let mut page = Self {
             session,
+            refresh: None,
+            last_statement: None,
+            refreshing: false,
             results: ResultsPanel::default(),
             editor: EditorPanel::new(statements),
             console: ConsolePanel::new(commands),
@@ -116,19 +135,27 @@ impl ShellPage {
     fn event_loop(&mut self, screen: &mut Screen) -> io::Result<()> {
         loop {
             screen.terminal.draw(|f| self.draw(f))?;
-            let quit = match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(screen, key),
-                Event::Paste(text) => {
+            // Wait for input, but no longer than the next refresh.
+            let input = match self.refresh.as_ref() {
+                Some(r) if !event::poll(r.next.saturating_duration_since(Instant::now()))? => None,
+                _ => Some(event::read()?),
+            };
+            let quit = match input {
+                None => self.tick(screen),
+                Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                    self.on_key(screen, key)
+                }
+                Some(Event::Paste(text)) => {
                     self.focus = Panel::Editor;
                     self.editor.editor.paste(&text);
                     false
                 }
-                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                Some(Event::Mouse(m)) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                     self.click(Position::new(m.column, m.row));
                     false
                 }
                 // Dragging over the query selects it.
-                Event::Mouse(m)
+                Some(Event::Mouse(m))
                     if m.kind == MouseEventKind::Drag(MouseButton::Left)
                         && self.focus == Panel::Editor
                         && self.cell.is_none()
@@ -140,7 +167,7 @@ impl ShellPage {
                     }
                     false
                 }
-                Event::Mouse(m)
+                Some(Event::Mouse(m))
                     if matches!(
                         m.kind,
                         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -158,6 +185,108 @@ impl ShellPage {
                 return Ok(());
             }
         }
+    }
+
+    /// Reruns the `\\refresh` statement. Returns whether to quit.
+    fn tick(&mut self, screen: &mut Screen) -> bool {
+        let Some(refresh) = self.refresh.as_mut() else {
+            return false;
+        };
+        // Not under a dialog: try again a moment later.
+        if self.cell.is_some()
+            || self.filter.is_some()
+            || self.copy_menu.is_some()
+            || self.confirm_quit
+            || self.loading
+        {
+            refresh.next = Instant::now() + Duration::from_millis(250);
+            return false;
+        }
+        let (sql, every, started_on) = (refresh.sql.clone(), refresh.every, refresh.server);
+        if !self.session.is_connected() || self.server() != started_on {
+            self.refresh = None;
+            self.notice = Some("Refresh stopped: the connection changed".into());
+            return false;
+        }
+        // The new result takes the place of the last one.
+        if self.results.groups.last().is_some_and(|g| g.sql == sql) {
+            self.results.groups.pop();
+        }
+        let focus = self.focus;
+        let started = Instant::now();
+        self.refreshing = true;
+        let quit = self.run_text(screen, sql, false, false);
+        self.refreshing = false;
+        let took = started.elapsed();
+        self.focus = focus;
+        let failed = self
+            .results
+            .groups
+            .last()
+            .is_some_and(|g| g.entries.iter().any(|e| matches!(e, Entry::Error(_))));
+        if failed {
+            self.refresh = None;
+            self.notice = Some("Refresh stopped: the SELECT failed".into());
+        } else if let Some(refresh) = self.refresh.as_mut() {
+            // Counted from the end, so slow queries never pile up.
+            refresh.next = Instant::now() + every;
+            if took > every {
+                self.push_warning(format!(
+                    "\u{26a0} refresh: the SELECT took {}, longer than the interval ({}); \
+                     use a longer interval or \\refresh_stop",
+                    refresh::show(took),
+                    refresh::show(every)
+                ));
+            } else if took * 2 > every {
+                self.push_warning(format!(
+                    "\u{26a0} refresh: the SELECT took {}, over half of the interval ({}); \
+                     it may be too expensive to repeat",
+                    refresh::show(took),
+                    refresh::show(every)
+                ));
+            }
+        }
+        quit
+    }
+
+    fn push_warning(&mut self, text: String) {
+        self.results
+            .push(Entry::Text(format!("\x1b[33m{text}\x1b[0m")));
+    }
+
+    /// Starts repeating the last statement, if it is a `SELECT`.
+    fn start_refresh(&mut self, every: Duration) {
+        let server = self.server();
+        let sql = match self.last_statement.as_deref() {
+            Some(s) if refresh::is_refreshable(s, server) => s.to_string(),
+            Some(_) => {
+                self.push(Entry::Error(
+                    if server == Server::MongoDb {
+                        "\\refresh only repeats a find; the last statement is not one"
+                    } else {
+                        "\\refresh only repeats a SELECT; the last statement is not one"
+                    }
+                    .into(),
+                ));
+                return;
+            }
+            None => {
+                self.push(Entry::Error(
+                    "run a SELECT (or find) first, then \\refresh".into(),
+                ));
+                return;
+            }
+        };
+        self.push(Entry::Text(format!(
+            "Refreshing every {} (\\refresh_stop to stop)",
+            refresh::show(every)
+        )));
+        self.refresh = Some(Refresh {
+            every,
+            next: Instant::now() + every,
+            sql,
+            server,
+        });
     }
 
     fn close_menus(&mut self) {
@@ -490,13 +619,21 @@ impl ShellPage {
             self.results.begin(text.clone());
         }
         self.fullscreen = false;
+        // Only what the user typed can be refreshed, not what the shell made up.
+        if typed && !command {
+            self.last_statement = Some(text.clone());
+        }
 
         self.running = true;
         let _ = screen.terminal.draw(|f| self.draw(f));
         // Raw mode would turn Ctrl-C into a key nobody reads while the
         // statement runs; cooked mode delivers it as SIGINT.
         let _ = disable_raw_mode();
-        let outputs = self.session.handle(&text);
+        let outputs = if self.refreshing {
+            self.session.handle_read_only(&text)
+        } else {
+            self.session.handle(&text)
+        };
         let _ = enable_raw_mode();
         self.log_sent();
         while event::poll(Duration::ZERO).unwrap_or(false) {
@@ -560,14 +697,30 @@ impl ShellPage {
                 Output::Status(s) => self.push(Entry::Status(s)),
                 Output::Error(e) => self.push(Entry::Error(e)),
                 Output::Disconnected(t) => {
+                    self.refresh = None;
                     self.push(Entry::Text(tui::disconnected_line(&t, true)));
                 }
                 Output::Reconnecting(t) => {
                     self.push(Entry::Text(tui::reconnecting_line(&t, true)));
                 }
                 Output::Recall(n) => self.recall_result(n),
-                Output::ConnectWizard => self.connect(screen, None),
-                Output::Connect(opts) => self.connect(screen, Some(*opts)),
+                Output::ConnectWizard => {
+                    self.refresh = None;
+                    self.connect(screen, None)
+                }
+                Output::Connect(opts) => {
+                    self.refresh = None;
+                    self.connect(screen, Some(*opts))
+                }
+                Output::Refresh(every) => self.start_refresh(every),
+                Output::RefreshStop => {
+                    let text = if self.refresh.take().is_some() {
+                        "Refresh stopped"
+                    } else {
+                        "No refresh is running"
+                    };
+                    self.push(Entry::Text(text.into()));
+                }
                 Output::Quit => quit = true,
             }
         }

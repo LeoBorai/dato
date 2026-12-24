@@ -84,6 +84,7 @@ impl SqlPrompt {
 
 /// Error for `\\connect` outside the interactive shell.
 pub const NOT_INTERACTIVE: &str = "\\connect is only available in the interactive shell";
+pub const REFRESH_NOT_INTERACTIVE: &str = "\\refresh is only available in the interactive shell";
 
 /// Shell history: `~/.dato/history`.
 pub fn history_path() -> Option<PathBuf> {
@@ -208,6 +209,13 @@ pub fn emit(outputs: &[Output], out: &mut dyn Write, err: &mut dyn Write, colors
             // Connecting needs a terminal; the shell handles these before emitting.
             Output::ConnectWizard | Output::Connect(_) | Output::Recall(_) => {
                 let _ = writeln!(err, "{}", error_line(NOT_INTERACTIVE, colors.stderr));
+            }
+            Output::Refresh(_) | Output::RefreshStop => {
+                let _ = writeln!(
+                    err,
+                    "{}",
+                    error_line(REFRESH_NOT_INTERACTIVE, colors.stderr)
+                );
             }
         }
     }
