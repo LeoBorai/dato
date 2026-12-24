@@ -726,7 +726,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "dato"
-version = "0.0.26"
+version = "0.0.27"
 dependencies = [
  "assert_cmd",
  "chrono",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "dato-file"
-version = "0.0.26"
+version = "0.0.27"
 dependencies = [
  "bson 3.1.0",
  "csv",
