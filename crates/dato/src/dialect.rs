@@ -4,6 +4,7 @@
 //! trait; each server has its own submodule with its rules and keyword list.
 
 pub mod file;
+pub mod mongodb;
 pub mod mysql;
 pub mod psql;
 pub mod sqlite;
@@ -74,6 +75,7 @@ impl Dialect for Server {
     fn lex_rules(&self) -> LexRules {
         match self {
             Server::File => file::RULES,
+            Server::MongoDb => mongodb::RULES,
             Server::Sqlite => sqlite::RULES,
             Server::MySql => mysql::RULES,
             Server::PostgreSql => psql::RULES,
@@ -83,6 +85,7 @@ impl Dialect for Server {
     fn keywords(&self) -> &'static [&'static str] {
         match self {
             Server::File => file::KEYWORDS,
+            Server::MongoDb => mongodb::KEYWORDS,
             Server::Sqlite => sqlite::KEYWORDS,
             Server::MySql => mysql::KEYWORDS,
             Server::PostgreSql => psql::KEYWORDS,
@@ -90,8 +93,12 @@ impl Dialect for Server {
     }
 
     fn changes_schema(&self, stmt: &str) -> bool {
+        if *self == Server::MongoDb {
+            return mongodb::changes_schema(stmt);
+        }
         let words = match self {
             Server::File => file::SCHEMA_CHANGES,
+            Server::MongoDb => unreachable!("handled above"),
             Server::Sqlite => sqlite::SCHEMA_CHANGES,
             Server::MySql => mysql::SCHEMA_CHANGES,
             Server::PostgreSql => psql::SCHEMA_CHANGES,
@@ -102,6 +109,7 @@ impl Dialect for Server {
     fn qualifier(&self) -> Qualifier {
         match self {
             Server::File | Server::Sqlite => Qualifier::None,
+            Server::MongoDb => Qualifier::Database,
             Server::MySql => Qualifier::Database,
             Server::PostgreSql => Qualifier::Schema,
         }
@@ -140,7 +148,8 @@ mod tests {
         assert!(!Server::Sqlite.is_keyword("show"));
         assert!(Server::Sqlite.is_keyword("pragma"));
         assert!(!Server::MySql.is_keyword("PRAGMA"));
-        for s in Server::ALL {
+        // MongoDB reads shell calls, not SQL.
+        for s in Server::ALL.iter().filter(|s| **s != Server::MongoDb) {
             assert!(s.is_keyword("select") && s.is_keyword("WHERE"));
             assert!(!s.is_keyword("users"));
         }
@@ -163,7 +172,7 @@ mod tests {
             assert!(Server::Sqlite.changes_schema(stmt), "{stmt}");
             assert!(!Server::MySql.changes_schema(stmt), "{stmt}");
         }
-        for s in Server::ALL {
+        for s in Server::ALL.iter().filter(|s| **s != Server::MongoDb) {
             assert!(s.changes_schema("  CREATE table t(a)"));
             assert!(!s.changes_schema("select 1"));
         }

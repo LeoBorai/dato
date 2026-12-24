@@ -25,6 +25,9 @@ pub enum Kind {
     Schema,
     Column,
     Keyword,
+    Method,
+    Operator,
+    Function,
     Command,
     Database,
     Format,
@@ -41,6 +44,9 @@ impl Kind {
             Kind::Schema => "schema",
             Kind::Column => "column",
             Kind::Keyword => "keyword",
+            Kind::Method => "method",
+            Kind::Operator => "operator",
+            Kind::Function => "function",
             Kind::Command => "command",
             Kind::Database => "database",
             Kind::Format => "format",
@@ -89,7 +95,7 @@ fn fuzzy(prefix: &[char], name: &str) -> Option<(Rank, Vec<usize>)> {
 }
 
 /// Candidates of one kind whose name fuzzy-matches `prefix`, best first.
-fn rank<'a>(
+pub(super) fn rank<'a>(
     prefix: &[char],
     items: impl Iterator<Item = (&'a str, Kind, String)>,
 ) -> Vec<Candidate> {
@@ -232,6 +238,10 @@ fn scope<'a>(cache: &'a SchemaCache, ctx: &Context) -> Vec<&'a Relation> {
 /// Analysis and keywords follow the cache's server.
 pub fn candidates(cache: &SchemaCache, line: &str, pos: usize) -> (usize, Vec<Candidate>) {
     let server = cache.dialect();
+    // MongoDB reads shell calls, not SQL; `\` and `.` commands work as everywhere.
+    if server == crate::server::Server::MongoDb && !line.trim_start().starts_with(['\\', '.']) {
+        return super::mongo::candidates(cache, line, pos);
+    }
     let ctx = analyze_with(line, pos, server);
     let prefix: Vec<char> = ctx
         .prefix

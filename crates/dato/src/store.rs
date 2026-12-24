@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::vault::{SecretType, VaultConfig};
 use crate::client::psql::SslMode;
-use crate::client::{ConnectOptions, FileOptions, MySqlOptions, PsqlOptions};
+use crate::client::{ConnectOptions, FileOptions, MongoOptions, MySqlOptions, PsqlOptions};
 use crate::safeguard::Safeguard;
 use crate::server::Server;
 
@@ -97,6 +97,7 @@ impl SavedConnection {
                     o.port
                 )
             }
+            ConnectOptions::MongoDb(o) => mongo_detail(o),
         }
     }
 
@@ -106,6 +107,7 @@ impl SavedConnection {
             ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => self.detail(),
             ConnectOptions::MySql(o) => o.database.clone().unwrap_or_else(|| "(default)".into()),
             ConnectOptions::Psql(o) => o.dbname.clone().unwrap_or_else(|| "(default)".into()),
+            ConnectOptions::MongoDb(o) => o.database.clone().unwrap_or_else(|| "(default)".into()),
         }
     }
 
@@ -116,6 +118,9 @@ impl SavedConnection {
             ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => return None,
             ConnectOptions::MySql(o) => (&o.host, o.port, &o.user, o.vault.as_ref()),
             ConnectOptions::Psql(o) => (&o.host, o.port, &o.user, o.vault.as_ref()),
+            ConnectOptions::MongoDb(o) => {
+                return Some((o.endpoint(), o.user_name()));
+            }
         };
         let host = if host.chars().count() > HOST_SHOWN {
             let cut: String = host.chars().take(HOST_SHOWN).collect();
@@ -156,6 +161,16 @@ impl SavedConnection {
                 m.insert("password_required".into(), json!(o.password_required));
                 m.insert("vault".into(), vault_to_json(o.vault.as_ref()));
             }
+            ConnectOptions::MongoDb(o) => {
+                m.insert("uri".into(), json!(o.uri));
+                m.insert("host".into(), json!(o.host));
+                m.insert("port".into(), json!(o.port));
+                m.insert("user".into(), json!(o.user));
+                m.insert("database".into(), json!(o.database));
+                m.insert("auth_source".into(), json!(o.auth_source));
+                m.insert("password".into(), json!(o.password));
+                m.insert("password_required".into(), json!(o.password_required));
+            }
             ConnectOptions::Psql(o) => {
                 m.insert("host".into(), json!(o.host));
                 m.insert("port".into(), json!(o.port));
@@ -193,6 +208,19 @@ impl SavedConnection {
                     })
                     .unwrap_or_default(),
             }),
+            Server::MongoDb => {
+                let d = MongoOptions::default();
+                ConnectOptions::MongoDb(MongoOptions {
+                    uri: text("uri"),
+                    host: text("host").unwrap_or(d.host),
+                    port: port(d.port),
+                    user: text("user").unwrap_or_default(),
+                    password: text("password"),
+                    password_required: flag("password_required"),
+                    auth_source: text("auth_source"),
+                    database: text("database"),
+                })
+            }
             Server::MySql => {
                 let d = MySqlOptions::default();
                 ConnectOptions::MySql(MySqlOptions {
@@ -302,6 +330,7 @@ pub fn default_name(opts: &ConnectOptions) -> String {
         ConnectOptions::File(_) => "files".into(),
         ConnectOptions::MySql(o) => o.database.clone().unwrap_or_else(|| o.host.clone()),
         ConnectOptions::Psql(o) => o.dbname.clone().unwrap_or_else(|| o.host.clone()),
+        ConnectOptions::MongoDb(o) => o.database.clone().unwrap_or_else(|| o.endpoint()),
     }
 }
 
@@ -340,6 +369,15 @@ pub fn prompt_detail(opts: &ConnectOptions) -> String {
                 o.port
             )
         }
+        ConnectOptions::MongoDb(o) => mongo_detail(o),
+    }
+}
+
+/// `user@host:port` of a MongoDB connection; just the host without a user.
+fn mongo_detail(o: &MongoOptions) -> String {
+    match o.user_name().as_str() {
+        "" => o.endpoint(),
+        user => format!("{user}@{}", o.endpoint()),
     }
 }
 
@@ -351,6 +389,11 @@ fn sanitize(opts: &ConnectOptions, keep_password: bool) -> ConnectOptions {
         ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => return opts,
         ConnectOptions::MySql(o) => (&mut o.password, &mut o.password_required),
         ConnectOptions::Psql(o) => (&mut o.password, &mut o.password_required),
+        ConnectOptions::MongoDb(o) => {
+            // A password inside the connection string must not be stored with it.
+            o.take_uri_password();
+            (&mut o.password, &mut o.password_required)
+        }
     };
     if keep_password && password.is_some() {
         *required = false;

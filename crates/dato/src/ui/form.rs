@@ -3,7 +3,7 @@
 
 use crate::auth::vault::{self, SecretType, VaultConfig};
 use crate::client::psql::SslMode;
-use crate::client::{ConnectOptions, MySqlOptions, PsqlOptions};
+use crate::client::{ConnectOptions, MongoOptions, MySqlOptions, PsqlOptions};
 use crate::server::Server;
 
 /// One field of a server's connect form.
@@ -246,6 +246,17 @@ pub fn form_values(opts: &ConnectOptions) -> FieldValues {
             ]);
             o.vault.as_ref()
         }
+        ConnectOptions::MongoDb(o) => {
+            out.extend([
+                ("host", o.host.clone()),
+                ("port", o.port.to_string()),
+                ("user", o.user.clone()),
+                ("auth_source", text(&o.auth_source)),
+                ("database", text(&o.database)),
+                ("uri", text(&o.uri)),
+            ]);
+            None
+        }
     };
     if let Some(v) = vault {
         out.extend([
@@ -281,6 +292,27 @@ impl ConnectForm for Server {
                 path: true,
                 ..Field::text("path", "File or directory", "")
             }],
+            Server::MongoDb => vec![
+                Field::text("host", "Host", "localhost"),
+                Field::text("port", "Port", "27017"),
+                Field::text("user", "User", ""),
+                Field {
+                    secret: true,
+                    ..Field::text("password", "Password", "")
+                },
+                Field {
+                    placeholder: "default",
+                    ..Field::text("auth_source", "Auth database", "")
+                },
+                Field {
+                    placeholder: "test",
+                    ..Field::text("database", "Database", "")
+                },
+                Field {
+                    placeholder: "mongodb+srv://... replaces the fields above",
+                    ..Field::text("uri", "Connection string", "")
+                },
+            ],
             Server::MySql => [
                 Field::text("host", "Host", "localhost"),
                 Field::text("port", "Port", "3306"),
@@ -314,6 +346,37 @@ impl ConnectForm for Server {
                     message: "a file or directory is required".into(),
                 }),
             },
+            Server::MongoDb => {
+                let defaults = MongoOptions::default();
+                let port = v.get("port").trim();
+                let port = if port.is_empty() {
+                    defaults.port
+                } else {
+                    port.parse::<u16>().map_err(|_| FieldError {
+                        key: "port",
+                        message: format!("not a port number: {port}"),
+                    })?
+                };
+                if let Some(uri) = v.optional("uri")
+                    && !uri.starts_with("mongodb://")
+                    && !uri.starts_with("mongodb+srv://")
+                {
+                    return Err(FieldError {
+                        key: "uri",
+                        message: "must start with mongodb:// or mongodb+srv://".into(),
+                    });
+                }
+                Ok(ConnectOptions::MongoDb(MongoOptions {
+                    uri: v.optional("uri"),
+                    host: v.optional("host").unwrap_or(defaults.host),
+                    port,
+                    user: v.optional("user").unwrap_or_default(),
+                    password: v.optional("password"),
+                    password_required: false,
+                    auth_source: v.optional("auth_source"),
+                    database: v.optional("database"),
+                }))
+            }
             Server::MySql => {
                 let port = v.get("port").trim();
                 let port = port.parse::<u16>().map_err(|_| FieldError {

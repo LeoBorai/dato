@@ -18,6 +18,7 @@
 use clap::Parser;
 
 pub use file::File;
+pub use mongodb::MongoDb;
 pub use mysql::MySql;
 pub use psql::PostgreSql;
 pub use sqlite::Sqlite;
@@ -26,6 +27,7 @@ use crate::client::ConnectOptions;
 use crate::server::Server;
 
 pub mod file;
+pub mod mongodb;
 pub mod mysql;
 pub mod psql;
 pub mod sqlite;
@@ -49,6 +51,7 @@ impl Server {
             Server::MySql => MySql::try_parse_from(argv).map(|a| a.options()),
             Server::PostgreSql => PostgreSql::try_parse_from(argv).map(|a| a.options()),
             Server::File => File::try_parse_from(argv).map(|a| a.options()),
+            Server::MongoDb => MongoDb::try_parse_from(argv).map(|a| a.options()),
         }
     }
 }

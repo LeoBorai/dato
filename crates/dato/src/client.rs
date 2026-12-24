@@ -7,6 +7,7 @@
 
 pub mod export;
 pub mod file;
+pub mod mongodb;
 pub mod mysql;
 pub mod psql;
 pub mod sqlite;
@@ -20,6 +21,7 @@ use crate::server::Server;
 pub use dato_file::Source;
 pub use export::{Export, ReadOnlyClient};
 pub use file::FileOptions;
+pub use mongodb::MongoOptions;
 pub use mysql::MySqlOptions;
 pub use psql::PsqlOptions;
 pub use value::{
@@ -151,6 +153,7 @@ pub enum ConnectOptions {
     },
     MySql(MySqlOptions),
     Psql(PsqlOptions),
+    MongoDb(MongoOptions),
     /// Static files queried by the file engine.
     File(FileOptions),
 }
@@ -161,6 +164,7 @@ impl ConnectOptions {
             ConnectOptions::Sqlite { .. } => Server::Sqlite,
             ConnectOptions::MySql(_) => Server::MySql,
             ConnectOptions::Psql(_) => Server::PostgreSql,
+            ConnectOptions::MongoDb(_) => Server::MongoDb,
             ConnectOptions::File(_) => Server::File,
         }
     }
@@ -178,6 +182,9 @@ impl ConnectOptions {
                 (o.vault.is_none() && o.password_required && o.password.is_none())
                     .then_some("Password: ")
             }
+            ConnectOptions::MongoDb(o) => {
+                (o.password_required && o.password.is_none()).then_some("Password: ")
+            }
         }
     }
 
@@ -187,6 +194,7 @@ impl ConnectOptions {
             ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => {}
             ConnectOptions::MySql(o) => o.password = Some(password),
             ConnectOptions::Psql(o) => o.password = Some(password),
+            ConnectOptions::MongoDb(o) => o.password = Some(password),
         }
     }
 
@@ -225,6 +233,7 @@ impl Connector for Server {
             }
             (Server::MySql, ConnectOptions::MySql(o)) => mysql::open(o),
             (Server::PostgreSql, ConnectOptions::Psql(o)) => psql::open(o),
+            (Server::MongoDb, ConnectOptions::MongoDb(o)) => mongodb::open(o),
             (Server::File, ConnectOptions::File(o)) => Ok(Box::new(file::FileClient::open(o)?)),
             (s, o) => Err(ClientError::Open(format!(
                 "{} options cannot open a {s} connection",
@@ -238,7 +247,9 @@ impl Connector for Server {
 /// password read from Vault; otherwise `opts` unchanged.
 fn with_vault_credentials(opts: &ConnectOptions) -> Result<Cow<'_, ConnectOptions>, ClientError> {
     let vault = match opts {
-        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => None,
+        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) | ConnectOptions::MongoDb(_) => {
+            None
+        }
         ConnectOptions::MySql(o) => o.vault.as_ref(),
         ConnectOptions::Psql(o) => o.vault.as_ref(),
     };
@@ -250,7 +261,7 @@ fn with_vault_credentials(opts: &ConnectOptions) -> Result<Cow<'_, ConnectOption
         .map_err(|e| ClientError::Open(e.to_string()))?;
     let mut opts = opts.clone();
     let (user, password) = match &mut opts {
-        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => {
+        ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) | ConnectOptions::MongoDb(_) => {
             unreachable!("only MySQL and PostgreSQL have Vault settings")
         }
         ConnectOptions::MySql(o) => (&mut o.user, &mut o.password),

@@ -183,6 +183,7 @@ fn stored_password(opts: &ConnectOptions) -> Option<&str> {
         ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => None,
         ConnectOptions::MySql(o) => o.password.as_deref(),
         ConnectOptions::Psql(o) => o.password.as_deref(),
+        ConnectOptions::MongoDb(o) => o.password.as_deref(),
     }
 }
 
@@ -200,6 +201,12 @@ fn keep_unedited(new: &mut ConnectOptions, old: &ConnectOptions) {
         (ConnectOptions::Psql(n), ConnectOptions::Psql(o)) => {
             n.sslrootcert = o.sslrootcert.clone();
             if n.vault.is_none() && n.password.is_none() {
+                n.password = o.password.clone();
+                n.password_required = o.password_required;
+            }
+        }
+        (ConnectOptions::MongoDb(n), ConnectOptions::MongoDb(o)) => {
+            if n.password.is_none() {
                 n.password = o.password.clone();
                 n.password_required = o.password_required;
             }

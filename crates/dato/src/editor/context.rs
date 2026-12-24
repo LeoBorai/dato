@@ -64,7 +64,7 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn fragment_start(line: &str, pos: usize) -> usize {
+pub(super) fn fragment_start(line: &str, pos: usize) -> usize {
     line[..pos]
         .char_indices()
         .rev()

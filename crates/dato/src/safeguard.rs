@@ -83,6 +83,7 @@ fn auth_password(opts: &ConnectOptions) -> Option<&str> {
         ConnectOptions::Sqlite { .. } | ConnectOptions::File(_) => return None,
         ConnectOptions::MySql(o) => (&o.password, &o.vault),
         ConnectOptions::Psql(o) => (&o.password, &o.vault),
+        ConnectOptions::MongoDb(o) => (&o.password, &None),
     };
     password
         .as_deref()

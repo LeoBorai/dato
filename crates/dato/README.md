@@ -61,10 +61,37 @@ and `DROP` and `TRUNCATE` are not covered. Use database permissions to forbid wr
 | `file` | `PATH...`: JSON, BSON, XML, CSV or Parquet files, or directories of them; each file is a table named after it. Read-only; `CREATE TABLE ... AS` keeps results in memory |
 | `mysql` | `-h/--host` (default `localhost`), `-P/--port` (default `3306`), `-u/--user` `-p/--password` (prompt, no echo), `-S/--socket`; the database is an optional trailing `DB` argument |
 | `psql` | `-h/--host` (default `localhost`, or a socket directory), `-p/--port` (default `5432`), `-U/--username` `-W/--password` (prompt, no echo), `--sslmode`, `--sslrootcert`; the database is `-d/--dbname` (default: the user name) |
+| `mongodb` | `-h/--host` (default `localhost`), `-P/--port` (default `27017`), `-u/--user` `-p/--password` (prompt, no echo), `--auth-source`; the trailing `TARGET` is a `mongodb://` or `mongodb+srv://` connection string, or the database to start in (default `test`) |
 
 Each server has its own arguments, so a letter can mean different things: `-P` is the
 MySQL port, `-p` the PostgreSQL one. Login arguments follow the `mysql` and `psql`
 clients. Use `dato <server> --help` for help: `-h` is the host.
+
+### MongoDB
+
+MongoDB has no SQL, so statements are written as in `mongosh`; collections are the tables:
+
+```
+show dbs                                   -- or: show databases
+show collections
+use shop
+db.orders.find({status: 'open', total: {$gt: 100}}, {total: 1}).sort({total: -1}).limit(10)
+db.orders.aggregate([{$group: {_id: '$status', n: {$sum: 1}}}])
+db.orders.insertOne({status: 'open', at: ISODate('2024-05-01T00:00:00Z')})
+db.orders.updateMany({status: 'open'}, {$set: {status: 'closed'}})
+```
+
+Supported on a collection: `find`, `findOne` (with `.sort()`, `.limit()`, `.skip()`), `aggregate`,
+`countDocuments`, `estimatedDocumentCount`, `distinct`, `insertOne`, `insertMany`, `updateOne`,
+`updateMany`, `replaceOne`, `deleteOne`, `deleteMany`, `getIndexes` and `drop`. On `db`:
+`runCommand`, `createCollection`, `getCollectionNames`, `stats` and `dropDatabase`.
+Arguments are relaxed JSON (unquoted keys, single quotes, `/regex/i`) with `ObjectId`, `ISODate`,
+`NumberLong`, `NumberInt`, `NumberDecimal` and `UUID`; Extended JSON works too.
+
+Each top-level field of the documents is a column; nested documents and arrays show as JSON.
+`\d` lists a collection's fields from a sample of 100 documents. `\export`, `\import` and the
+safeguard levels are not supported (the safeguard reads SQL). Ctrl-C stops a statement between
+two documents of its result, not a command already running on the server.
 
 ### PostgreSQL and TLS
 
@@ -286,6 +313,14 @@ The user must be able to create and drop databases (each test uses its own `dato
 ```sh
 docker run -d --name dato-mysql -e MYSQL_ROOT_PASSWORD=dato -p 3306:3306 mysql:8.4
 DATO_MYSQL_URL=mysql://root:dato@127.0.0.1:3306 cargo nextest run --test mysql
+```
+
+The MongoDB integration tests (`tests/mongodb.rs`) run only when `DATO_MONGODB_URL` is set;
+each test uses its own `dato_test_*` database:
+
+```sh
+docker run -d --name dato-mongo -p 27017:27017 mongo:8
+DATO_MONGODB_URL=mongodb://127.0.0.1:27017 cargo nextest run --test mongodb
 ```
 
 The PostgreSQL integration tests (`tests/psql.rs`) run only when `DATO_PSQL_URL` is set,
