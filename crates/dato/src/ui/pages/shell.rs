@@ -63,14 +63,18 @@ struct Refresh {
     every: Duration,
     next: Instant,
     sql: String,
+    /// The connection it was started on.
+    server: Server,
 }
 
 struct ShellPage {
     session: Session,
     /// Set by `\\refresh`.
     refresh: Option<Refresh>,
-    /// The last statement run, which `\\refresh` repeats.
+    /// The last statement the user ran, which `\\refresh` repeats.
     last_statement: Option<String>,
+    /// The statement being run is a refresh: it runs read-only.
+    refreshing: bool,
     results: ResultsPanel,
     editor: EditorPanel,
     console: ConsolePanel,
@@ -104,6 +108,7 @@ impl ShellPage {
             session,
             refresh: None,
             last_statement: None,
+            refreshing: false,
             results: ResultsPanel::default(),
             editor: EditorPanel::new(statements),
             console: ConsolePanel::new(commands),
@@ -197,10 +202,10 @@ impl ShellPage {
             refresh.next = Instant::now() + Duration::from_millis(250);
             return false;
         }
-        let (sql, every) = (refresh.sql.clone(), refresh.every);
-        if !self.session.is_connected() {
+        let (sql, every, started_on) = (refresh.sql.clone(), refresh.every, refresh.server);
+        if !self.session.is_connected() || self.server() != started_on {
             self.refresh = None;
-            self.notice = Some("Refresh stopped: not connected".into());
+            self.notice = Some("Refresh stopped: the connection changed".into());
             return false;
         }
         // The new result takes the place of the last one.
@@ -209,7 +214,9 @@ impl ShellPage {
         }
         let focus = self.focus;
         let started = Instant::now();
+        self.refreshing = true;
         let quit = self.run_text(screen, sql, false, false);
+        self.refreshing = false;
         let took = started.elapsed();
         self.focus = focus;
         let failed = self
@@ -278,6 +285,7 @@ impl ShellPage {
             every,
             next: Instant::now() + every,
             sql,
+            server,
         });
     }
 
@@ -611,7 +619,8 @@ impl ShellPage {
             self.results.begin(text.clone());
         }
         self.fullscreen = false;
-        if !command {
+        // Only what the user typed can be refreshed, not what the shell made up.
+        if typed && !command {
             self.last_statement = Some(text.clone());
         }
 
@@ -620,7 +629,11 @@ impl ShellPage {
         // Raw mode would turn Ctrl-C into a key nobody reads while the
         // statement runs; cooked mode delivers it as SIGINT.
         let _ = disable_raw_mode();
-        let outputs = self.session.handle(&text);
+        let outputs = if self.refreshing {
+            self.session.handle_read_only(&text)
+        } else {
+            self.session.handle(&text)
+        };
         let _ = enable_raw_mode();
         self.log_sent();
         while event::poll(Duration::ZERO).unwrap_or(false) {
@@ -684,14 +697,21 @@ impl ShellPage {
                 Output::Status(s) => self.push(Entry::Status(s)),
                 Output::Error(e) => self.push(Entry::Error(e)),
                 Output::Disconnected(t) => {
+                    self.refresh = None;
                     self.push(Entry::Text(tui::disconnected_line(&t, true)));
                 }
                 Output::Reconnecting(t) => {
                     self.push(Entry::Text(tui::reconnecting_line(&t, true)));
                 }
                 Output::Recall(n) => self.recall_result(n),
-                Output::ConnectWizard => self.connect(screen, None),
-                Output::Connect(opts) => self.connect(screen, Some(*opts)),
+                Output::ConnectWizard => {
+                    self.refresh = None;
+                    self.connect(screen, None)
+                }
+                Output::Connect(opts) => {
+                    self.refresh = None;
+                    self.connect(screen, Some(*opts))
+                }
                 Output::Refresh(every) => self.start_refresh(every),
                 Output::RefreshStop => {
                     let text = if self.refresh.take().is_some() {

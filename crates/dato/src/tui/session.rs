@@ -612,6 +612,30 @@ impl Session {
         }
     }
 
+    /// Runs a statement for `\\refresh`: only a plain `SELECT` (or MongoDB
+    /// `find`), checked again here, inside a read-only transaction, so the
+    /// server refuses a write even if the check missed one. Fails, running
+    /// nothing, when the transaction cannot start (one is already open).
+    pub fn handle_read_only(&mut self, sql: &str) -> Vec<Output> {
+        let server = self.current_dialect();
+        if !crate::refresh::is_refreshable(sql, server) {
+            return vec![Output::Error(
+                "\\refresh only repeats a SELECT or find".into(),
+            )];
+        }
+        let Some(client) = self.client.as_deref_mut() else {
+            return vec![Output::Error(NotConnected.to_string())];
+        };
+        if let Err(e) = client.exporter().begin_read_only() {
+            return vec![Output::Error(format!("cannot refresh: {e}"))];
+        }
+        let outputs = self.handle(sql);
+        if let Some(client) = self.client.as_deref_mut() {
+            client.exporter().end_read_only();
+        }
+        outputs
+    }
+
     /// Runs one complete input and returns what to print, in order.
     pub fn handle(&mut self, input: &str) -> Vec<Output> {
         self.sets.clear();
@@ -865,6 +889,38 @@ mod tests {
         assert_eq!(s.prompt_label(), ":memory:");
         assert!(s.schema().read().unwrap().relations.is_empty());
         assert_eq!(s.server(), Some(Server::Sqlite));
+    }
+
+    #[test]
+    fn read_only_runs_selects_and_nothing_else() {
+        let mut s = session(false);
+        s.handle("create table t(a); insert into t values (1);");
+        let out = s.handle_read_only("select a from t");
+        assert!(
+            matches!(&out[0], Output::Text(t) if t.contains('1')),
+            "{out:?}"
+        );
+        for bad in [
+            "delete from t",
+            "select 1; delete from t",
+            "insert into t values (2)",
+            "\\refresh 1s",
+        ] {
+            let out = s.handle_read_only(bad);
+            assert!(matches!(&out[..], [Output::Error(_)]), "{bad}: {out:?}");
+        }
+        // The transaction ended: writes work again, and nothing was lost.
+        s.handle("insert into t values (3)");
+        let out = s.handle("select count(*) from t");
+        assert!(
+            matches!(&out[0], Output::Text(t) if t.contains('2')),
+            "{out:?}"
+        );
+        let mut off = Session::disconnected(Format::Ascii, false);
+        assert!(matches!(
+            &off.handle_read_only("select 1")[..],
+            [Output::Error(_)]
+        ));
     }
 
     #[test]

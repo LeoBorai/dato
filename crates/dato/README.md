@@ -277,7 +277,7 @@ are laid out again when the terminal is resized.
 at that interval, replacing its result. On MongoDB, only a `find` or `findOne` (with `sort`, `limit`, `skip`, `projection`) is accepted. Elsewhere only a single plain `SELECT` is accepted: no
 `UPDATE`, `DELETE`, `INTO` or `FOR` clause, no second statement. The interval is counted from
 the end of each run. A warning shows when a run takes over half of the interval, or longer than
-it. The refresh stops on its own when the `SELECT` fails or the connection closes.
+it. Each run happens in a read-only transaction, so the server refuses writes. The refresh only starts when you type `\refresh`, repeats a statement you typed (not one the shell built), and stops on its own when the `SELECT` fails or the connection changes or closes.
 `\refresh_stop` stops it. Interactive shell only.
 
 ### Row limit
