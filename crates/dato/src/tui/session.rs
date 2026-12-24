@@ -101,6 +101,10 @@ pub enum Output {
     /// `\\connect <server> <args>`: the shell should connect with these options
     /// (asking for the password first when the options require it).
     Connect(Box<ConnectOptions>),
+    /// `\\refresh <interval>`: the shell repeats its last `SELECT` this often.
+    Refresh(Duration),
+    /// `\\refresh_stop`: the shell stops repeating it.
+    RefreshStop,
 }
 
 /// A connection as the user knows it: its name and, in parentheses, where it

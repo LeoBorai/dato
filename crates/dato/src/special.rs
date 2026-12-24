@@ -109,6 +109,22 @@ pub static COMMANDS: &[SpecialCommand] = &[
         run: commands::last,
     },
     SpecialCommand {
+        names: &["\\refresh"],
+        syntax: "\\refresh <interval>",
+        help: "Rerun the last SELECT every interval (1s, 5m, 2h; at least 1s).",
+        needs_connection: true,
+        only: None,
+        run: commands::refresh,
+    },
+    SpecialCommand {
+        names: &["\\refresh_stop"],
+        syntax: "\\refresh_stop",
+        help: "Stop the refresh.",
+        needs_connection: false,
+        only: None,
+        run: commands::refresh_stop,
+    },
+    SpecialCommand {
         names: &["\\T"],
         syntax: "\\T [format]",
         help: "Set the output format; without argument, show it.",
@@ -520,6 +536,20 @@ mod tests {
             .unwrap()]))
             .unwrap();
         assert!(text(&f.handle("help")).contains("\\load"));
+    }
+
+    #[test]
+    fn refresh_commands() {
+        use std::time::Duration;
+        let mut s = session();
+        assert_eq!(
+            s.handle("\\refresh 5m"),
+            vec![Output::Refresh(Duration::from_secs(300))]
+        );
+        assert_eq!(s.handle("\\refresh_stop"), vec![Output::RefreshStop]);
+        for bad in ["\\refresh", "\\refresh 0s", "\\refresh 5"] {
+            assert!(matches!(&s.handle(bad)[0], Output::Error(_)), "{bad}");
+        }
     }
 
     #[test]

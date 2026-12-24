@@ -271,6 +271,15 @@ on, and `[` / `]` show the previous or next result. `\last [n]` shows the n-th n
 table. Suggestions open next to the cursor. Both panels
 are laid out again when the terminal is resized.
 
+### Refresh
+
+`\refresh <interval>` (`1s`, `30s`, `5m`, `2h`; at least `1s`) reruns the last statement
+at that interval, replacing its result. On MongoDB, only a `find` or `findOne` (with `sort`, `limit`, `skip`, `projection`) is accepted. Elsewhere only a single plain `SELECT` is accepted: no
+`UPDATE`, `DELETE`, `INTO` or `FOR` clause, no second statement. The interval is counted from
+the end of each run. A warning shows when a run takes over half of the interval, or longer than
+it. The refresh stops on its own when the `SELECT` fails or the connection closes.
+`\refresh_stop` stops it. Interactive shell only.
+
 ### Row limit
 
 In the interactive shell, a `SELECT` (or read-only `WITH`) query without a `LIMIT`

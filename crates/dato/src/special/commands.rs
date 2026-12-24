@@ -320,6 +320,20 @@ pub fn last(_s: &mut Session, arg: Option<&str>) -> Vec<Output> {
     }
 }
 
+/// `\\refresh <interval>` asks the shell to repeat its last `SELECT`.
+pub fn refresh(_s: &mut Session, arg: Option<&str>) -> Vec<Output> {
+    match arg.map(crate::refresh::parse_interval) {
+        Some(Ok(every)) => vec![Output::Refresh(every)],
+        Some(Err(e)) => vec![Output::Error(e)],
+        None => vec![Output::Error(crate::refresh::USAGE.into())],
+    }
+}
+
+/// `\\refresh_stop` asks the shell to stop repeating it.
+pub fn refresh_stop(_s: &mut Session, _arg: Option<&str>) -> Vec<Output> {
+    vec![Output::RefreshStop]
+}
+
 /// `\\connect` alone opens the wizard; `\\connect <server> <args>` parses the
 /// server's connection arguments. The shell performs the actual connection.
 pub fn connect(_s: &mut Session, arg: Option<&str>) -> Vec<Output> {
