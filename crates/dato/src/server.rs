@@ -14,6 +14,8 @@ pub enum Server {
     PostgreSql,
     /// Static files (JSON, BSON, XML, CSV, Parquet) queried by the built-in file engine.
     File,
+    /// MongoDB, queried with shell-style calls (`db.users.find({})`).
+    MongoDb,
 }
 
 impl Server {
@@ -23,6 +25,7 @@ impl Server {
         Server::MySql,
         Server::PostgreSql,
         Server::File,
+        Server::MongoDb,
     ];
 
     /// Name used by CLI subcommands, `\connect` and the connect wizard.
@@ -32,6 +35,7 @@ impl Server {
             Server::MySql => "mysql",
             Server::PostgreSql => "psql",
             Server::File => "file",
+            Server::MongoDb => "mongodb",
         }
     }
 
@@ -73,7 +77,8 @@ mod tests {
         assert_eq!(Server::parse("psql"), Some(Server::PostgreSql));
         assert_eq!(Server::parse("PSQL"), Some(Server::PostgreSql));
         assert_eq!(Server::parse("File"), Some(Server::File));
+        assert_eq!(Server::parse("MongoDB"), Some(Server::MongoDb));
         assert_eq!(Server::parse("postgres"), None);
-        assert_eq!(Server::names(), "sqlite, mysql, psql, file");
+        assert_eq!(Server::names(), "sqlite, mysql, psql, file, mongodb");
     }
 }

@@ -30,6 +30,8 @@ exceptions = [
     { crate = "tiny-keccak", allow = ["CC0-1.0"] },
     # The bundled zstd C library, for zstd-compressed Parquet files.
     { crate = "zstd-sys", allow = ["BSD-2-Clause"] },
+    # The bundled Mozilla root certificates, pulled in by the MongoDB driver's TLS.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [bans]
@@ -61,6 +63,15 @@ skip = [
     # drop once bson moves to rand 0.10.
     { crate = "rand@0.9.5" },
     { crate = "rand_core@0.9.5" },
+    # The MongoDB driver uses bson 2 and newer copies of these than the rest of the tree
+    # (dato-file uses bson 3, mysql_common sha1 0.10, chrono and others older windows-*);
+    # drop once the driver moves to bson 3.
+    { crate = "bson@2.15.0" },
+    { crate = "sha1@0.10.7" },
+    { crate = "windows-link@0.100.0" },
+    { crate = "windows-link@0.101.0" },
+    { crate = "windows-result@0.101.0" },
+    { crate = "windows-strings@0.101.0" },
 ]
 
 [sources]
