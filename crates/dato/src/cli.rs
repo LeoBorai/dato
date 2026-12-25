@@ -48,6 +48,8 @@ pub enum Command {
     Psql(PostgreSql),
     File(File),
     Mongodb(MongoDb),
+    /// Replace this binary with the latest GitHub release, after confirming its sha256.
+    Update,
 }
 
 /// Where to connect at startup: `Ok(None)` means start disconnected.
@@ -58,6 +60,7 @@ pub fn startup_options(args: &Args) -> Result<Option<ConnectOptions>, String> {
         (Some(Command::Psql(a)), _) => Ok(Some(a.options())),
         (Some(Command::File(a)), _) => Ok(Some(a.options())),
         (Some(Command::Mongodb(a)), _) => Ok(Some(a.options())),
+        (Some(Command::Update), _) => Ok(None),
         (None, Some(t)) if t.contains("://") => Err(format!(
             "URL targets are not supported: {t}; use `dato psql -h HOST -U USER -W -d NAME`, \
              `dato mysql -h HOST -u USER -p NAME` or `dato sqlite FILE`"
@@ -146,6 +149,18 @@ pub fn run_batch(
 
 pub fn run() -> ExitCode {
     let args = Args::parse();
+    if let Some(Command::Update) = args.command {
+        return match crate::update::run() {
+            Ok(msg) => {
+                eprintln!("{msg}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}", tui::error_line(e, tui::use_color()));
+                ExitCode::from(1)
+            }
+        };
+    }
     let mode = select_mode(&args, io::stdin().is_terminal());
     let interactive = mode == Mode::Interactive;
     let format = default_format(&args, interactive, io::stdout().is_terminal());

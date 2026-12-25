@@ -41,6 +41,10 @@ tokio-postgres-rustls = { version = "0.14", default-features = false, features =
 unicode-width = "0.2"
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider"] }
 mongodb = { version = "3", default-features = false, features = ["sync", "rustls-tls", "dns-resolver", "compat-3-0-0"] }
+sha2 = "0.11.3"
+flate2 = "1.1.11"
+tar = "0.4.47"
+semver = "1.0.28"
 
 [dev-dependencies]
 assert_cmd = "2"
