@@ -23,3 +23,4 @@ pub mod sql;
 pub mod store;
 pub mod tui;
 pub mod ui;
+pub mod update;
