@@ -110,14 +110,14 @@ pub fn run(session: &mut Session) -> bool {
                 return false;
             }
         };
-        let (name, mut opts, safeguard, wizard) = match choice {
+        let (name, mut opts, tag, safeguard, wizard) = match choice {
             WelcomeChoice::Quit => {
                 let _ = execute!(out, Clear(ClearType::All), cursor::MoveTo(0, 0));
                 return true;
             }
             WelcomeChoice::Saved(i) => {
                 let c = &store.items()[i];
-                (c.name.clone(), c.opts.clone(), c.safeguard, None)
+                (c.name.clone(), c.opts.clone(), c.tag, c.safeguard, None)
             }
             WelcomeChoice::Delete(i) => {
                 let name = store.items()[i].name.clone();
@@ -147,7 +147,7 @@ pub fn run(session: &mut Session) -> bool {
                     Ok(Some(new)) => {
                         let name = new.name.clone().unwrap_or_else(|| default_name(&new.opts));
                         let save = Some((new.tag, new.save_password));
-                        (name, new.opts, new.safeguard, save)
+                        (name, new.opts, new.tag, new.safeguard, save)
                     }
                     Ok(None) => continue,
                     Err(e) => {
@@ -166,6 +166,7 @@ pub fn run(session: &mut Session) -> bool {
             let _ = std::io::stdin().read_line(&mut String::new());
             continue;
         }
+        session.set_tag(tag);
         session.set_safeguard(safeguard);
         // Leave the shell at the top of a clean screen.
         let _ = execute!(out, Clear(ClearType::All), cursor::MoveTo(0, 0));

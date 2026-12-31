@@ -16,7 +16,7 @@ use crate::paging::{self, ResultPage};
 use crate::render::{Format, render_to_string_with};
 use crate::safeguard::{self, Prompter, Safeguard};
 use crate::server::Server;
-use crate::store::{default_name, prompt_detail};
+use crate::store::{Tag, default_name, prompt_detail};
 use crate::{settings, special, sql};
 
 /// What the editor completes from.
@@ -127,6 +127,8 @@ pub const DISCONNECTED_LABEL: &str = "(none)";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptInfo {
     pub name: String,
+    /// The environment the connection points at.
+    pub tag: Option<Tag>,
     /// `user@host:port` or the SQLite file.
     pub detail: Option<String>,
     pub database: Option<String>,
@@ -155,6 +157,8 @@ pub struct Session {
     /// Options of the last successful `connect`, kept across `\\disconnect`
     /// so `\\reconnect` can reopen it.
     last_options: Option<ConnectOptions>,
+    /// The environment the connection is tagged with.
+    tag: Option<Tag>,
     /// Checks made before `UPDATE` and `DELETE`.
     safeguard: Option<Safeguard>,
     /// Asks the user on behalf of the safeguard.
@@ -225,6 +229,7 @@ impl Session {
             connection_detail: String::new(),
             last_elapsed: None,
             last_options: None,
+            tag: None,
             safeguard: None,
             prompter: Box::new(safeguard::Deny),
             progress: Box::new(import::Silent),
@@ -245,8 +250,9 @@ impl Session {
         if self.last_options.as_ref() != Some(opts) || self.connection_name.is_none() {
             self.connection_name = Some(default_name(opts));
         }
-        // Reconnecting to the same target keeps its safeguard too.
+        // Reconnecting to the same target keeps its tag and safeguard too.
         if self.last_options.as_ref() != Some(opts) {
+            self.tag = None;
             self.safeguard = None;
         }
         self.last_options = Some(opts.clone());
@@ -337,6 +343,11 @@ impl Session {
         self.connection_name = Some(name);
     }
 
+    /// Sets the environment tag of the current connection.
+    pub fn set_tag(&mut self, tag: Option<Tag>) {
+        self.tag = tag;
+    }
+
     /// Sets the safeguard of the current connection.
     pub fn set_safeguard(&mut self, level: Option<Safeguard>) {
         self.safeguard = level;
@@ -362,6 +373,7 @@ impl Session {
             if let (Some(_), Some(t)) = (&self.last_options, self.target()) {
                 return PromptInfo {
                     name: t.name,
+                    tag: self.tag,
                     disconnected: true,
                     ..Default::default()
                 };
@@ -376,6 +388,7 @@ impl Session {
                 .connection_name
                 .clone()
                 .unwrap_or_else(|| client.prompt_label()),
+            tag: self.tag,
             detail: Some(self.connection_detail.clone()).filter(|d| !d.is_empty()),
             database: client.database(),
             server: Some(client.server()),
