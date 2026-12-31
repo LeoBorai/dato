@@ -14,7 +14,7 @@ use crate::client::ConnectOptions;
 use crate::paths;
 use crate::store::default_name;
 use crate::ui::organisms::{ConnectWizard, NewConnection};
-use crate::ui::{server_color, server_title, term};
+use crate::ui::{server_color, server_title, tag_color, term, text_on};
 use nu_ansi_term::{Color, Style};
 use session::{Output, PromptInfo, Session, Target};
 use std::time::Duration;
@@ -49,6 +49,13 @@ impl SqlPrompt {
         let dim = dim();
         let accent = i.server.map(|s| Style::new().bold().fg(server_color(s)));
         let mut out = Style::new().bold().paint(&i.name).to_string();
+
+        if let Some(tag) = i.tag {
+            // The same badge as on the welcome screen.
+            let bg = tag_color(tag);
+            let badge = Style::new().on(bg).fg(text_on(bg));
+            out += &format!(" {}", badge.paint(format!(" {} ", tag.name())));
+        }
 
         if let Some(detail) = &i.detail {
             let divider = accent.map_or(DIVIDER.to_string(), |a| a.paint(DIVIDER).to_string());
@@ -311,6 +318,7 @@ pub(crate) fn connect(
     if establish(session, &mut opts, name, out, err)
         && let Some(new) = wizard
     {
+        session.set_tag(new.tag);
         session.set_safeguard(new.safeguard);
         remember(&new, &opts, err);
     }
@@ -334,6 +342,7 @@ pub fn prompt_left(info: &PromptInfo) -> String {
 mod tests {
     use super::*;
     use crate::server::Server;
+    use crate::store::Tag;
 
     #[test]
     fn emit_routes_streams_and_detects_quit() {
@@ -433,6 +442,7 @@ mod tests {
     fn info() -> PromptInfo {
         PromptInfo {
             name: "shopify".into(),
+            tag: None,
             detail: Some("app@localhost:5432".into()),
             database: Some("shop".into()),
             server: Some(Server::PostgreSql),
@@ -451,6 +461,19 @@ mod tests {
         let left = SqlPrompt { info }.left();
         assert_eq!(plain(&left), "Patrimonio Nacional Web ⚠ Disconnected\n");
         assert!(left.contains("\x1b[4;33mDisconnected"), "{left:?}");
+    }
+
+    #[test]
+    fn the_environment_follows_the_name() {
+        let info = PromptInfo {
+            tag: Some(Tag::Production),
+            ..info()
+        };
+        let left = SqlPrompt { info }.left();
+        assert!(
+            plain(&left).starts_with("shopify  production  ✱ app@localhost:5432"),
+            "{left:?}"
+        );
     }
 
     #[test]
